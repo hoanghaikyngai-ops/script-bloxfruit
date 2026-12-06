@@ -2,8 +2,8 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 -- ===== CHỈ SỬA 2 DÒNG NÀY =====
-local BASE     = "https://raw.githubusercontent.com/USER/REPO/main/THUMUC/"                 -- thư mục chứa file, kết thúc bằng "/"
-local SELF_URL = "https://raw.githubusercontent.com/USER/REPO/main/THUMUC/TENFILECU.lua"   -- đúng link menu đang gọi
+local BASE     = "https://raw.githubusercontent.com/hoanghaikyngai-ops/script-bloxfruit/refs/heads/main/script%201%20bloxfruit"                 -- thư mục chứa file, kết thúc bằng "/"
+local SELF_URL = ""   -- đúng link menu đang gọi
 -- ==============================
 local FILES = { "hhub_core.lua", "hhub_upgrade.lua" }
 
