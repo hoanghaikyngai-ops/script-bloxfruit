@@ -6,7 +6,7 @@ if genv.HHubAutorunDone then return end   -- tránh chạy đôi trong cùng phi
 genv.HHubAutorunDone = true
 
 genv.Settings = genv.Settings or { JoinTeam = "Pirates" } -- hoặc "Marines"
-local MENU_URL = "https://raw.githubusercontent.com/USER/REPO/main/MENU.lua"
+local MENU_URL = "https://raw.githubusercontent.com/hoanghaikyngai-ops/script-bloxfruit/refs/heads/main/scriptbloxfruit20%25"
 
 for attempt = 1, 6 do
     local ok, src = pcall(game.HttpGet, game, MENU_URL .. "?t=" .. os.time(), true)
