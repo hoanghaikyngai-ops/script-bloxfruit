@@ -1,5 +1,10 @@
 --[[ H-HUB LAUNCHER v1.2 | Dán vào ĐÚNG file cũ mà menu đang gọi ]]
-if not game:IsLoaded() then game.Loaded:Wait() end
+repeat task.wait() until game:IsLoaded()
+
+local genv = (getgenv and getgenv()) or _G
+if genv.HHubAutorunDone then return end   -- tránh chạy đôi trong cùng phiên
+genv.HHubAutorunDone = true
+
 genv.Settings = genv.Settings or { JoinTeam = "Pirates" } -- hoặc "Marines"
 -- ===== CHỈ SỬA 2 DÒNG NÀY =====
 local BASE     = "https://raw.githubusercontent.com/hoanghaikyngai-ops/script-bloxfruit/refs/heads/main/script%201%20bloxfruit"                 -- thư mục chứa file, kết thúc bằng "/"
