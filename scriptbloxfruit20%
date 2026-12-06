@@ -1,5 +1,5 @@
 --[[
-H-HUB · FINAL CLEAN BUILD v7.2.3
+H-HUB · FINAL CLEAN BUILD v7.2.4
 Base: Script 2 (H-HUB Game Companion) — giữ nguyên UI và luồng tính năng chính.
 Script 1: chỉ dùng làm tài liệu tham khảo; không nối nguyên khối core/UI cũ vào cuối file.
 AI: ADVISOR ONLY — AI chỉ phân tích và đề xuất; người chơi tự bấm nút để thao tác.
@@ -7,7 +7,7 @@ Cleanup: loại bỏ khối Script 1 legacy bị nối trùng sau khi Script 2 �
 ]]
 
 --[[
-    H-HUB // GAME COMPANION v7.2.3 - CLEAN SCRIPT 2 BASE + AI ADVISOR ONLY
+    H-HUB // GAME COMPANION v7.2.4 - CLEAN SCRIPT 2 BASE + AI ADVISOR ONLY
     - Giao diện: nền đen trong suốt, viền neon xanh nước biển nhấp nháy + đổi màu
     - Bring Mob: Kéo mượt bằng micro-step, tạm nhả, settled
     - Auto Sea theo chuỗi nhiệm vụ (Sea 2: Military Detective + Ice Admiral; Sea 3: rip_indra)
@@ -16,7 +16,7 @@ Cleanup: loại bỏ khối Script 1 legacy bị nối trùng sau khi Script 2 �
     - v6.0: AI Brain v3 (từ vựng lớn, AI Advisor, chuỗi nhiệm vụ Race V2/V3, Dragon Talon, Dojo, Draco, Sea Event...)
     - v6.2.2: giữ bộ tính năng v6.2, khôi phục flyTo/farmStep/seaChainStep từ nền ổn định v5.12.
     - v7.0: export quest registry đúng scope; AI planner xác thực kết quả, dừng khi bước lỗi/thiếu mục tiêu; dock AI/Music đồng bộ toggle.
-    - v7.2.3: throttle hiệu ứng UI, giảm quét va chạm, thêm Low Effects và Fix Màn Hình Đen.
+    - v7.2.4: throttle hiệu ứng UI, giảm quét va chạm, thêm Low Effects và Fix Màn Hình Đen.
     - AI chỉ tư vấn; các chuỗi có nút riêng vẫn cần người dùng chủ động bấm để chạy.
 ]]
 
@@ -5498,7 +5498,7 @@ if Config.LowEffects then pcall(setLowEffects, true) end
 if Config.FullBright then pcall(setFullbright, true) end
 if Config.FixBlackScreen then pcall(setFixBlackScreen, true) end
 
--- H-HUB v7.2.3: các toggle được dựng trực tiếp từ FeatureDefs ở Script 2.
+-- H-HUB v7.2.4: các toggle được dựng trực tiếp từ FeatureDefs ở Script 2.
 -- Không nối thêm UI/core legacy của Script 1 để tránh khai báo trùng và vòng lặp cũ.
 
 -- MUSIC TAB: playlist controls are placed directly in the main tab list.
@@ -6902,4 +6902,6 @@ end)
 paintDock()
 
 
--- H-HUB v7.2.3 FINAL: Script 2 base ends here; Script 1 legacy append intentionally excluded.
+-- H-HUB v7.2.4 FINAL: Script 2 base ends here; Script 1 legacy append intentionally excluded.
+
+end)() -- Đóng IIFE của AI Agent + Dock
