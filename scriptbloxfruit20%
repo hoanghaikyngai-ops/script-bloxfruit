@@ -1,27 +1,43 @@
---[[ H-HUB LAUNCHER v3.0 | nạp hhub_core + hhub_upgrade | menu bật/tắt | tự vào lại | tự chọn phe | tự bật Auto Farm ]]
+--[[
+================================================================================
+ H-HUB ALL-IN-ONE v9.0.0  =  Launcher + Upgrade gộp làm một
+ Loại: LocalScript chạy bằng executor (Luau)
+ Đặt ở: GHI ĐÈ nội dung file launcher hiện tại (link SELF_URL, "script bloxfruit 2")
+ Tên file gợi ý: HHubAll.lua
+ Chỉ còn cần 2 file trên GitHub: file này + hhub_core.lua (hhub_upgrade.lua bỏ đi)
+
+ - Không còn menu riêng: mọi thứ nằm trong 1 tab "Nâng cấp" của bảng H-HUB chính
+   (nếu bảng chính không lên thì mới hiện 1 cửa sổ nhỏ dự phòng).
+ - Giảm tải CPU: chặn các remote bị gọi mỗi frame, làm chậm vòng wait() cũ của core,
+   dừng ghi log warn vào F9, mọi vòng lặp/handler đều bọc pcall và ngủ khi tắt.
+ - Hiện dòng code của core đang bị treo (nếu có) để dễ sửa.
+================================================================================
+]]
+
 repeat task.wait() until game:IsLoaded()
 
 -- ===== CHỈ SỬA PHẦN NÀY =====
--- Link raw của CHÍNH file launcher này (để sau khi rejoin tự chạy lại)
 local SELF_URL = "https://raw.githubusercontent.com/hoanghaikyngai-ops/script-bloxfruit/refs/heads/main/script%20bloxfruit%202"
-
--- Thư mục chứa 2 file, kết thúc bằng "/"
 local BASE = "https://raw.githubusercontent.com/hoanghaikyngai-ops/script-bloxfruit/refs/heads/main/script%201%20bloxfruit/"
-
--- 2 script được gọi theo đúng thứ tự: Core trước, Upgrade sau
-local SCRIPTS = {
-    { name = "Core",    file = "hhub_core.lua",    url = BASE .. "hhub_core.lua",    ready = function(g) return g.HHubBloxFruits end },
-    { name = "Upgrade", file = "hhub_upgrade.lua", url = BASE .. "hhub_upgrade.lua", ready = function(g) return g.HHubUpgrade end },
+local CORE_FILE = "hhub_core.lua"
+-- key = tên trong Config của core, label = chữ trên nút của core (để bấm đúng nút, giao diện đồng bộ)
+local REMEMBER = {
+    { key = "AutoFarm", label = "Auto Farm" }, { key = "AutoSea", label = "Auto Sea" },
+    { key = "AutoPumpkin", label = "Auto Bí Ngô" }, { key = "AutoChest", label = "Auto Rương" },
+    { key = "AutoFruit", label = "Auto Nhặt Trái" }, { key = "AutoHop", label = "Auto Hop" },
+    { key = "AutoElite", label = "Auto Elite Hunter" }, { key = "AutoBossList", label = "Auto Săn Boss" },
 }
-
--- Core tự lưu phần lớn nút, NHƯNG luôn ép tắt các nút dưới đây mỗi lần khởi động.
--- Launcher sẽ nhớ cái nào đang bật và bật lại đúng những cái đó sau khi vào game.
-local REMEMBER_KEYS = { "AutoFarm", "AutoSea", "AutoPumpkin", "AutoChest", "AutoFruit", "AutoHop", "AutoElite", "AutoBossList" }
 -- ==============================
 
 local genv = (getgenv and getgenv()) or _G
-if genv.HHubLauncher and genv.HHubLauncher.Stop then pcall(genv.HHubLauncher.Stop) end
-local L = { run = true, conns = {} }
+for _, k in ipairs({ "HHubLauncher", "HHubUpgrade" }) do
+    local o = genv[k]
+    if type(o) == "table" then
+        local f = o.Stop or o.Unload
+        if type(f) == "function" then pcall(f) end
+    end
+end
+local L = { run = true, conns = {}, warns = {}, lastErr = nil, stuckLine = nil }
 genv.HHubLauncher = L
 
 local Players = game:GetService("Players")
@@ -35,51 +51,724 @@ local UIS = game:GetService("UserInputService")
 local RS = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local GuiService = game:GetService("GuiService")
+local CollectionService = game:GetService("CollectionService")
+local Stats = game:GetService("Stats")
 local LP = Players.LocalPlayer
 
+------------------------------------------------------------------
+-- HELPER AN TOÀN (mọi thứ bọc pcall, không warn ra F9)
+------------------------------------------------------------------
 local function safe(f, ...)
     local ok, e = pcall(f, ...)
-    if not ok then warn("[HHub]", e) end
+    if not ok then L.lastErr = tostring(e) end
     return ok, e
 end
 local function conn(sig, fn)
-    local c = sig:Connect(fn)
+    local c = sig:Connect(function(...) pcall(fn, ...) end)
     L.conns[#L.conns + 1] = c
     return c
 end
+local function loop(interval, fn, gate)
+    task.spawn(function()
+        while L.run do
+            local go = true
+            if gate then
+                local okg, g = pcall(gate)
+                go = okg and g
+            end
+            if go then safe(fn) end
+            task.wait(type(interval) == "function" and interval() or interval)
+        end
+    end)
+end
+local function fmtTime(sec)
+    sec = math.max(0, math.floor(sec))
+    return string.format("%02d:%02d:%02d", sec // 3600, sec % 3600 // 60, sec % 60)
+end
 
----------------------------------------------------------------- CÀI ĐẶT (lưu file, giữ qua lần rejoin)
-local SAVE = "HHub/settings.json"
+------------------------------------------------------------------
+-- CÀI ĐẶT (lưu file)
+------------------------------------------------------------------
+local SAVE_PATH = "HHub/all_settings.json"
 local S = {
-    BlackScreen = false,
-    AntiAFK     = true,
-    FixLag      = true,
-    AutoRejoin  = true,
-    AutoTeam    = true,
-    AutoStart   = true,
-    Remember    = { AutoFarm = true }, -- lần đầu: mặc định bật Auto Farm
-    Team        = "Pirates", -- "Pirates" hoặc "Marines"
+    BlackScreen = false, AntiAFK = true, FixLag = true, AutoRejoin = true, AutoTeam = true, AutoStart = true,
+    HideDock = true, Team = "Pirates", Remember = { AutoFarm = true },
+    UsePortals = true, MoverSpeed = 300, SafeY = 320, AutoSpawnOnArrive = true,
+    Noclip = false, InfJump = false, FlySpeed = 120, RFCooldown = 7200, FruitStore = true, ChestHop = false,
+    AlertBoss = true, AlertEvents = true, AlertFruit = true, AlertMoon = true, HopMinPlayers = 0,
 }
+-- bật/tắt tạm thời (không lưu)
+local T = { Fly = false, RFAuto = false, FruitAuto = false, ChestAuto = false }
+
 pcall(function()
-    if isfile and isfile(SAVE) then
-        for k, v in pairs(HttpService:JSONDecode(readfile(SAVE))) do
-            if S[k] ~= nil then S[k] = v end
+    if isfile and isfile(SAVE_PATH) then
+        for k, v in pairs(HttpService:JSONDecode(readfile(SAVE_PATH))) do
+            if S[k] ~= nil and type(S[k]) == type(v) then S[k] = v end
         end
     end
 end)
+S.MoverSpeed = math.clamp(S.MoverSpeed, 100, 600)
+S.SafeY = math.clamp(S.SafeY, 0, 1500)
+
+local saveRev = 0
 local function save()
-    pcall(function()
-        if makefolder and not isfolder("HHub") then makefolder("HHub") end
-        writefile(SAVE, HttpService:JSONEncode(S))
+    saveRev += 1
+    local rev = saveRev
+    task.delay(1, function()
+        if rev ~= saveRev then return end
+        pcall(function()
+            if makefolder and isfolder and not isfolder("HHub") then makefolder("HHub") end
+            writefile(SAVE_PATH, HttpService:JSONEncode(S))
+        end)
     end)
 end
 
--- Core đọc biến global "Settings.JoinTeam" để chọn phe
 genv.Settings = genv.Settings or {}
 genv.Settings.JoinTeam = S.Team
 pcall(function() _G.Settings = genv.Settings end)
 
----------------------------------------------------------------- 1) TỰ CHẠY LẠI SAU TELEPORT / REJOIN
+------------------------------------------------------------------
+-- TIỆN ÍCH GAME (cache nhân vật để bớt FindFirstChild)
+------------------------------------------------------------------
+local Cache = { char = nil, root = nil, hum = nil }
+local function refreshCache()
+    local c = LP.Character
+    if c ~= Cache.char then
+        Cache.char = c
+        Cache.root, Cache.hum = nil, nil
+    end
+    if c then
+        if not (Cache.root and Cache.root.Parent) then Cache.root = c:FindFirstChild("HumanoidRootPart") end
+        if not (Cache.hum and Cache.hum.Parent) then Cache.hum = c:FindFirstChildOfClass("Humanoid") end
+    end
+end
+local function root() refreshCache() return Cache.root end
+local function hum() refreshCache() return Cache.hum end
+local function commF()
+    local r = RS:FindFirstChild("Remotes")
+    return r and r:FindFirstChild("CommF_")
+end
+local function level()
+    local d = LP:FindFirstChild("Data")
+    local l = d and d:FindFirstChild("Level")
+    return l and tonumber(l.Value) or 1
+end
+local SEA_BY_PLACE = { [2753915549] = 1, [4442272183] = 2, [7449423635] = 3 }
+local function curSea()
+    local p = SEA_BY_PLACE[game.PlaceId]
+    if p then return p end
+    local l = level()
+    if l >= 1500 then return 3 elseif l >= 700 then return 2 end
+    return 1
+end
+
+------------------------------------------------------------------
+-- HOOK REMOTE: chặn spam requestEntrance + cache các remote "hỏi trạng thái"
+-- mà code cũ của core gọi MỖI FRAME (nguyên nhân chính gây lag/mạng)
+------------------------------------------------------------------
+local THROTTLE = {
+    { key = "EliteHunter:Progress", args = { "EliteHunter", "Progress" } },
+    { key = "CheckTempleDoor:nil", args = { "CheckTempleDoor" } },
+    { key = "LegendarySwordDealer:1", args = { "LegendarySwordDealer", "1" } },
+    { key = "LegendarySwordDealer:2", args = { "LegendarySwordDealer", "2" } },
+    { key = "LegendarySwordDealer:3", args = { "LegendarySwordDealer", "3" } },
+    { key = "Bones:Check", args = { "Bones", "Check" } },
+}
+local THROTTLE_SET = {}
+for _, t in ipairs(THROTTLE) do THROTTLE_SET[t.key] = true end
+local rcache = {}
+genv.HHubHookActive = true
+
+pcall(function()
+    if genv.HHubHookV2 or not hookmetamethod or not getnamecallmethod then return end
+    local old
+    local function handler(self, ...)
+        if genv.HHubHookActive and getnamecallmethod() == "InvokeServer"
+            and typeof(self) == "Instance" and self.Name == "CommF_" then
+            local a, b = ...
+            if a == "requestEntrance" then
+                if not genv.HHubEntranceAllow then
+                    local now = os.clock()
+                    if now - (genv.HHubEntranceAt or 0) < 5 then return nil end
+                    genv.HHubEntranceAt = now
+                end
+            elseif not genv.HHubBypass then
+                local c = rcache[tostring(a) .. ":" .. tostring(b)]
+                if c then return table.unpack(c, 1, c.n) end
+            end
+        end
+        return old(self, ...)
+    end
+    old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+    genv.HHubHookV2 = true
+end)
+
+local function refreshRemoteCache()
+    local cf = commF()
+    if not cf then return end
+    for _, t in ipairs(THROTTLE) do
+        genv.HHubBypass = true
+        local r = table.pack(pcall(function() return cf:InvokeServer(table.unpack(t.args)) end))
+        genv.HHubBypass = false
+        if r[1] and r[2] ~= nil then
+            rcache[t.key] = table.pack(table.unpack(r, 2, r.n))
+        end
+        task.wait(0.2)
+    end
+end
+
+------------------------------------------------------------------
+-- BỘ DI CHUYỂN CHỐNG GIẬT
+------------------------------------------------------------------
+local UI = { visible = false, root = nil, page = nil }
+local Mover = {
+    target = nil, targetAt = 0, factor = 1, lastSet = nil, active = false, hold = nil, snaps = {}, snapTotal = 0,
+    lastSnapAt = 0, pausedUntil = 0, ignoreJump = false, lastPortalAt = 0, portalBusy = false, token = 0, status = "Rảnh",
+}
+local Portals = {
+    [1] = { { "Sky3", Vector3.new(-7894, 5547, -380) }, { "Sky3Exit", Vector3.new(-4607, 874, -1667) },
+        { "UnderWater", Vector3.new(61163, 11, 1819) }, { "UnderwaterExit", Vector3.new(4050, -1, -1814) } },
+    [2] = { { "Swan Mansion", Vector3.new(-390, 332, 673) }, { "Swan Room", Vector3.new(2285, 15, 905) },
+        { "Cursed Ship", Vector3.new(923, 126, 32852) }, { "Zombie Island", Vector3.new(-6509, 83, -133) } },
+    [3] = { { "Floating Turtle", Vector3.new(-12462, 375, -7552) }, { "Hydra Island", Vector3.new(5657.9, 1013.1, -335.5) },
+        { "Castle", Vector3.new(-5036, 315, -3179) }, { "Dimensional Shift", Vector3.new(-2097, 4776, -15013) },
+        { "Beautiful Pirate", Vector3.new(5319, 23, -93) }, { "Temple of Time", Vector3.new(28286, 14897, 103) } },
+}
+
+function Mover.setTarget(cf) Mover.target, Mover.targetAt = cf, os.clock() end
+function Mover.release()
+    Mover.target, Mover.lastSet = nil, nil
+    if Mover.hold then pcall(function() Mover.hold:Destroy() end) Mover.hold = nil end
+    if Mover.active then
+        Mover.active = false
+        local r = root()
+        if r then r.AssemblyLinearVelocity = Vector3.zero end
+        Mover.status = "Rảnh"
+    end
+end
+function Mover.cancel() Mover.token += 1 Mover.release() end
+
+local function registerSnap(now)
+    Mover.snapTotal += 1
+    Mover.lastSnapAt = now
+    Mover.snaps[#Mover.snaps + 1] = now
+    for i = #Mover.snaps, 1, -1 do
+        if now - Mover.snaps[i] > 4 then table.remove(Mover.snaps, i) end
+    end
+    if #Mover.snaps >= 3 then
+        Mover.factor = math.max(0.35, Mover.factor * 0.7)
+        Mover.pausedUntil = now + 0.45
+        Mover.snaps = {}
+        Mover.status = string.format("Bị kéo lại - giảm tốc còn %d%%", math.floor(Mover.factor * 100))
+    end
+end
+
+local fpsAcc, fpsN, fps = 0, 0, 60
+conn(RunService.Heartbeat, function(dt)
+    if UI.visible then
+        fpsAcc += dt
+        fpsN += 1
+        if fpsAcc >= 1 then fps = math.floor(fpsN / fpsAcc + 0.5) fpsAcc, fpsN = 0, 0 end
+    end
+    local now = os.clock()
+    if not Mover.target or now - Mover.targetAt > 0.5 then
+        if Mover.active then Mover.release() end
+        return
+    end
+    local r, h = root(), hum()
+    if not r or not h or h.Health <= 0 or h.SeatPart then Mover.lastSet = nil return end
+    Mover.active = true
+    if not Mover.hold or Mover.hold.Parent ~= r then
+        if Mover.hold then pcall(function() Mover.hold:Destroy() end) end
+        local bv = Instance.new("BodyVelocity")
+        bv.Name, bv.MaxForce, bv.Velocity = "HHubHold", Vector3.new(1e9, 1e9, 1e9), Vector3.zero
+        bv.Parent = r
+        Mover.hold = bv
+    end
+    if now < Mover.pausedUntil then r.AssemblyLinearVelocity = Vector3.zero return end
+    if Mover.lastSet and not Mover.ignoreJump and (r.Position - Mover.lastSet).Magnitude > 35 then registerSnap(now) end
+    Mover.ignoreJump = false
+    if now - Mover.lastSnapAt > 6 and Mover.factor < 1 then Mover.factor = math.min(1, Mover.factor + dt * 0.05) end
+    local tcf = Mover.target
+    local delta = tcf.Position - r.Position
+    local dist = delta.Magnitude
+    local newCF
+    if dist <= 12 then
+        newCF = tcf
+    else
+        local step = math.min(S.MoverSpeed * Mover.factor * dt, dist)
+        newCF = CFrame.new(r.Position + delta.Unit * step) * ((dist < 120) and tcf.Rotation or r.CFrame.Rotation)
+    end
+    r.CFrame = newCF
+    r.AssemblyLinearVelocity = Vector3.zero
+    r.AssemblyAngularVelocity = Vector3.zero
+    Mover.lastSet = newCF.Position
+    if Mover.status == "Rảnh" then Mover.status = "Đang di chuyển" end
+end)
+
+-- Noclip: cache danh sách part, chỉ chạy khi cần
+local NC = { parts = {}, at = 0, char = nil }
+conn(RunService.Stepped, function()
+    if not (Mover.active or S.Noclip or T.Fly) then return end
+    local c = LP.Character
+    if not c then return end
+    local now = os.clock()
+    if NC.char ~= c or now - NC.at > 2 then
+        NC.char, NC.at, NC.parts = c, now, {}
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then NC.parts[#NC.parts + 1] = p end
+        end
+    end
+    for i = 1, #NC.parts do
+        local p = NC.parts[i]
+        if p.CanCollide then p.CanCollide = false end
+    end
+end)
+
+function Mover.portal(targetPos)
+    if not S.UsePortals then return false end
+    local list, r, cf = Portals[curSea()], root(), commF()
+    if not list or not r or not cf then return false end
+    local cur = (r.Position - targetPos).Magnitude
+    local best, bd
+    for _, p in ipairs(list) do
+        local d = (p[2] - targetPos).Magnitude
+        if not bd or d < bd then best, bd = p, d end
+    end
+    if not best or bd + 1500 > cur or os.clock() - Mover.lastPortalAt < 6 then return false end
+    Mover.lastPortalAt = os.clock()
+    Mover.status = "Dùng cổng: " .. best[1]
+    Mover.release()
+    local before = r.Position
+    genv.HHubEntranceAllow = true
+    pcall(function() cf:InvokeServer("requestEntrance", best[2]) end)
+    genv.HHubEntranceAllow = false
+    Mover.ignoreJump, Mover.lastSet = true, nil
+    task.wait(1)
+    local r2 = root()
+    return r2 ~= nil and (r2.Position - before).Magnitude > 300
+end
+
+function Mover.go(cf, cond, timeout)
+    local tok, t0 = Mover.token, os.clock()
+    timeout = timeout or 120
+    while L.run and tok == Mover.token and os.clock() - t0 < timeout do
+        if cond then
+            local okc, c = pcall(cond)
+            if not (okc and c) then return false end
+        end
+        local r = root()
+        if r then
+            Mover.setTarget(cf)
+            if (r.Position - cf.Position).Magnitude <= 4 then return true end
+        end
+        task.wait()
+    end
+    return false
+end
+
+function Mover.route(cf, cond)
+    local r = root()
+    if not r then return false end
+    local target = cf.Position
+    pcall(Mover.portal, target)
+    r = root()
+    if not r then return false end
+    if (r.Position - target).Magnitude > 900 and S.SafeY > 0 then
+        local hy = math.max(r.Position.Y, target.Y, S.SafeY)
+        Mover.status = "Bay cao băng biển"
+        if not Mover.go(CFrame.new(r.Position.X, hy, r.Position.Z), cond, 60) then return false end
+        if not Mover.go(CFrame.new(target.X, hy, target.Z), cond, 300) then return false end
+    end
+    Mover.status = "Hạ xuống đích"
+    return Mover.go(cf, cond, 90)
+end
+
+-- Thay hàm di chuyển cũ của core (topos/TP1/TPP/TP13/StopTween)
+local lastLegacyTarget
+local function legacyTopos(cf)
+    if typeof(cf) == "Vector3" then cf = CFrame.new(cf) end
+    if typeof(cf) ~= "CFrame" then return end
+    local r = root()
+    if not r then return end
+    if S.UsePortals and not Mover.portalBusy and (not lastLegacyTarget or (lastLegacyTarget - cf.Position).Magnitude > 300) then
+        lastLegacyTarget = cf.Position
+        if (r.Position - cf.Position).Magnitude > 3000 and os.clock() - Mover.lastPortalAt > 6 then
+            Mover.portalBusy = true
+            task.spawn(function()
+                pcall(Mover.portal, cf.Position)
+                Mover.portalBusy = false
+            end)
+        end
+    end
+    if Mover.portalBusy then return end
+    Mover.setTarget(cf)
+end
+local legacy = {
+    topos = legacyTopos, TP1 = legacyTopos,
+    TP13 = function(cf) legacyTopos(cf) return { Stop = function() end } end,
+    TPP = function(cf) legacyTopos(cf) return { Stop = function() Mover.release() end } end,
+    StopTween = function(state) if not state then Mover.release() end end,
+}
+local function installLegacy()
+    for k, v in pairs(legacy) do
+        if genv[k] ~= v then genv[k] = v end
+    end
+end
+installLegacy()
+loop(3, installLegacy)
+
+------------------------------------------------------------------
+-- RANDOM TRÁI (Cousin / Buy)
+------------------------------------------------------------------
+local RF = { nextAt = 0, busy = false, fails = 0, total = 0, status = "Chưa chạy" }
+local NEG = { "not enough", "insufficient", "cooldown", "come back", "wait", "already", "cannot", "can't", "error", "fail", "limit", "need" }
+local function describe(v)
+    if type(v) == "table" then
+        local ok, j = pcall(function() return HttpService:JSONEncode(v) end)
+        return ok and j or "table"
+    end
+    return tostring(v)
+end
+local function parseWait(text)
+    local l = text:lower()
+    local h = tonumber(l:match("(%d+)%s*hour")) or tonumber(l:match("(%d+)%s*hr")) or 0
+    local m = tonumber(l:match("(%d+)%s*min")) or 0
+    local s = tonumber(l:match("(%d+)%s*sec")) or 0
+    local total = h * 3600 + m * 60 + s
+    return total > 0 and total or nil
+end
+local function fruitCount()
+    local n = 0
+    local cf = commF()
+    if cf then
+        genv.HHubBypass = true
+        local ok, inv = pcall(function() return cf:InvokeServer("getInventory") end)
+        genv.HHubBypass = false
+        if ok and type(inv) == "table" then
+            for _, it in pairs(inv) do
+                if type(it) == "table" and it.Type == "Blox Fruit" then n += tonumber(it.Count) or 1 end
+            end
+        end
+    end
+    for _, c in ipairs({ LP:FindFirstChildOfClass("Backpack"), LP.Character }) do
+        if c then
+            for _, t in ipairs(c:GetChildren()) do
+                if t:IsA("Tool") and t.ToolTip == "Blox Fruit" then n += 1 end
+            end
+        end
+    end
+    return n
+end
+local function syncLegacyRF()
+    genv.RandomFruitNextAt = RF.nextAt
+    genv.RandomFruitBusy = RF.busy
+end
+local function doBuy()
+    local cf = commF()
+    if not cf then return false, "Không tìm thấy Remotes.CommF_" end
+    local before = fruitCount()
+    genv.HHubBypass = true
+    local ok, res = pcall(function() return cf:InvokeServer("Cousin", "Buy") end)
+    genv.HHubBypass = false
+    task.wait(1.5)
+    local text = ok and describe(res) or tostring(res)
+    local lower = text:lower()
+    local neg = false
+    for _, w in ipairs(NEG) do
+        if lower:find(w, 1, true) then neg = true break end
+    end
+    local success = fruitCount() > before or (ok and res ~= nil and res ~= false and not neg)
+    if success then
+        RF.fails, RF.total = 0, RF.total + 1
+        RF.nextAt = os.clock() + math.max(0, S.RFCooldown)
+        return true, "Random thành công: " .. text
+    end
+    RF.fails += 1
+    local w = parseWait(text) or math.min(30 * 2 ^ (RF.fails - 1), 900)
+    RF.nextAt = os.clock() + w
+    return false, "Server từ chối: " .. text .. " (thử lại sau " .. fmtTime(w) .. ")"
+end
+function RF.once(force)
+    if RF.busy then return false, "Đang xử lý lượt trước" end
+    if not force and os.clock() < RF.nextAt then return false, "Chờ " .. fmtTime(RF.nextAt - os.clock()) end
+    RF.busy = true
+    syncLegacyRF()
+    local okAll, success, msg = pcall(doBuy)
+    RF.busy = false
+    if not okAll then success, msg = false, "Lỗi: " .. tostring(success) end
+    RF.status = msg
+    syncLegacyRF()
+    return success, msg
+end
+genv.HHubRandomFruitNextAt = 0
+genv.RandomFruitNextAt = 0
+genv.RandomFruitBusy = false
+genv.randomFruitOnce = function() return RF.once(false) end
+loop(4, function()
+    if not RF.busy and os.clock() >= RF.nextAt then
+        local _, m = RF.once(false)
+        L.toast("RANDOM TRÁI", m)
+    end
+end, function() return T.RFAuto end)
+
+------------------------------------------------------------------
+-- DỮ LIỆU ĐẢO + TELEPORT
+------------------------------------------------------------------
+local Islands = {
+    [1] = { { "Starter Island", 1071, 16, 1426 }, { "Jungle", -1618, 36, 146 }, { "Pirate Village", -1181, 5, 3803 },
+        { "Desert", 944, 20, 4373 }, { "Frozen Village", 1347, 104, -1319 }, { "Marine Fortress", -4914, 51, 4281 },
+        { "Skylands", -4607, 872, -1667 }, { "Prison", 4875, 6, 735 }, { "Colosseum", -1428, 7, -2792 },
+        { "Magma Village", -5231, 8, 8467 }, { "Fountain City", 5127, 59, 4105 }, { "Middle Town", -655, 7, 1573 },
+        { "Underwater City", 61165, 5, 1897 } },
+    [2] = { { "Kingdom of Rose", -394, 118, 298 }, { "Green Zone", -2448, 73, -3210 }, { "Graveyard", -5622, 492, -778 },
+        { "Snow Mountain", 753, 408, -5274 }, { "Hot and Cold", -6127, 16, -5040 }, { "Cursed Ship", 923, 125, 32853 },
+        { "Ice Castle", 6148, 294, -6741 }, { "Forgotten Island", -3043, 238, -10191 }, { "Usoap Island", 4748, 8, 2849 },
+        { "Dark Arena", 3464, 13, -3208 }, { "Swan Mansion", -390, 332, 673 }, { "Factory", 424, 211, -427 },
+        { "Law Raid Circle", -6438, 250, -4501 } },
+    [3] = { { "Port Town", -290, 6, 5343 }, { "Hydra Island", 5228, 604, 345 }, { "Great Tree", 2681, 1682, -7190 },
+        { "Floating Turtle", -13274, 531, -7579 }, { "Haunted Castle", -9515, 142, 5528 },
+        { "Sea of Treats", -2077, 252, -12373 }, { "Castle on the Sea", -5074, 315, -3153 },
+        { "Tiki Outpost", -16542, 55, -173 }, { "Mansion", -12471, 374, -7551 }, { "Dragon Dojo", 5743, 1206, 936 },
+        { "Temple of Time", 28286, 14895, 102 } },
+}
+local function setSpawn()
+    local cf = commF()
+    if not cf then return false end
+    return (pcall(function() return cf:InvokeServer("SetSpawnPoint") end))
+end
+local function spawnSafe(fn) task.spawn(function() safe(fn) end) end
+local function teleIsland(name)
+    for _, it in ipairs(Islands[curSea()] or {}) do
+        if it[1] == name then
+            spawnSafe(function()
+                L.toast("TELEPORT", "Đi tới " .. name)
+                Mover.status = "Tele: " .. name
+                local ok = Mover.route(CFrame.new(it[2], it[3] + 6, it[4]))
+                L.toast("TELEPORT", ok and ("Đã tới " .. name) or "Không tới được hoặc đã hủy")
+                if ok and S.AutoSpawnOnArrive then task.wait(0.4) setSpawn() end
+            end)
+            return
+        end
+    end
+end
+local function teleTo(pos, label)
+    spawnSafe(function()
+        L.toast("TELEPORT", "Đi tới " .. label)
+        local ok = Mover.route(CFrame.new(pos + Vector3.new(0, 4, 0)))
+        L.toast("TELEPORT", ok and ("Đã tới " .. label) or "Không tới được hoặc đã hủy")
+    end)
+end
+local function findNamed(text)
+    local wanted = text:lower()
+    local function posOf(o)
+        if o:IsA("BasePart") then return o.Position end
+        local ok, p = pcall(function() return o:GetPivot().Position end)
+        return ok and p or nil
+    end
+    local npcs = Workspace:FindFirstChild("NPCs")
+    if npcs then
+        for _, n in ipairs(npcs:GetChildren()) do
+            if n.Name:lower():find(wanted, 1, true) then return posOf(n), n.Name end
+        end
+    end
+    for _, o in ipairs(Workspace:GetDescendants()) do
+        if (o:IsA("Model") or o:IsA("BasePart")) and o.Name:lower():find(wanted, 1, true) then
+            local p = posOf(o)
+            if p then return p, o.Name end
+        end
+    end
+end
+
+------------------------------------------------------------------
+-- NHẶT TRÁI / RƯƠNG / SERVER HOP
+------------------------------------------------------------------
+local function touchPart(part)
+    local r = root()
+    if r and part and firetouchinterest then
+        pcall(function()
+            firetouchinterest(r, part, 0)
+            task.wait()
+            firetouchinterest(r, part, 1)
+        end)
+    end
+end
+local function worldFruits()
+    local out, c = {}, LP.Character
+    for _, o in ipairs(Workspace:GetChildren()) do
+        if (o:IsA("Tool") or o:IsA("Model")) and o.Name:find("Fruit") and o.Name:lower() ~= "fruit1"
+            and not (c and o:IsDescendantOf(c)) then
+            local p = o:FindFirstChild("Handle") or o:FindFirstChildWhichIsA("BasePart", true)
+            if p then out[#out + 1] = { obj = o, part = p } end
+        end
+    end
+    return out
+end
+local function storeAllFruits()
+    local cf = commF()
+    if not cf then return 0 end
+    local n = 0
+    for _, holder in ipairs({ LP:FindFirstChildOfClass("Backpack"), LP.Character }) do
+        if holder then
+            for _, t in ipairs(holder:GetChildren()) do
+                if t:IsA("Tool") and t.ToolTip == "Blox Fruit" then
+                    local nm = t:GetAttribute("OriginalName") or t.Name
+                    pcall(function() cf:InvokeServer("StoreFruit", nm, t) end)
+                    n += 1
+                    task.wait(0.3)
+                end
+            end
+        end
+    end
+    return n
+end
+local hopping = false
+local function serverHop(reason)
+    if hopping then return end
+    hopping = true
+    L.toast("SERVER HOP", reason or "Đang tìm server...")
+    task.spawn(function()
+        local ok = pcall(function()
+            local visited = genv.HHubVisited or {}
+            genv.HHubVisited = visited
+            visited[game.JobId] = true
+            local cands, cursor = {}, ""
+            for _ = 1, 4 do
+                local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100%s")
+                    :format(game.PlaceId, cursor ~= "" and ("&cursor=" .. cursor) or "")
+                local data = HttpService:JSONDecode(game:HttpGet(url))
+                for _, sv in ipairs(data.data or {}) do
+                    if sv.id ~= game.JobId and not visited[sv.id] and sv.playing and sv.maxPlayers
+                        and sv.playing < sv.maxPlayers - 1 and sv.playing >= S.HopMinPlayers then
+                        cands[#cands + 1] = sv
+                    end
+                end
+                if #cands >= 10 or not data.nextPageCursor then break end
+                cursor = data.nextPageCursor
+            end
+            if #cands == 0 then error("không có server phù hợp") end
+            table.sort(cands, function(a, b) return a.playing < b.playing end)
+            local pick = cands[math.random(1, math.min(10, #cands))]
+            visited[pick.id] = true
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, pick.id, LP)
+        end)
+        if not ok then pcall(function() TeleportService:Teleport(game.PlaceId, LP) end) end
+        task.wait(20)
+        hopping = false
+    end)
+end
+
+loop(function() return T.FruitAuto and 1 or 2.5 end, function()
+    local list, r = worldFruits(), root()
+    if r and #list > 0 then
+        table.sort(list, function(a, b)
+            return (a.part.Position - r.Position).Magnitude < (b.part.Position - r.Position).Magnitude
+        end)
+        local f = list[1]
+        Mover.status = "Nhặt " .. f.obj.Name
+        if Mover.route(CFrame.new(f.part.Position + Vector3.new(0, 3, 0)), function() return T.FruitAuto end) then
+            touchPart(f.part)
+            task.wait(0.6)
+            if S.FruitStore then storeAllFruits() end
+        end
+    end
+end, function() return T.FruitAuto end)
+
+local ChestVisited = setmetatable({}, { __mode = "k" })
+local chestList, chestAt = {}, 0
+loop(function() return T.ChestAuto and 0.5 or 2.5 end, function()
+    local r = root()
+    if not r then return end
+    local now = os.clock()
+    if now - chestAt > 2 then chestList, chestAt = CollectionService:GetTagged("_ChestTagged"), now end
+    local best, bd
+    for _, ch in ipairs(chestList) do
+        local at = ChestVisited[ch]
+        if ch.Parent and not ch:GetAttribute("IsDisabled") and (not at or now - at > 180) then
+            local ok, p = pcall(function() return ch:GetPivot().Position end)
+            if ok then
+                local d = (p - r.Position).Magnitude
+                if not bd or d < bd then best, bd = ch, d end
+            end
+        end
+    end
+    if best then
+        Mover.status = "Nhặt rương"
+        local p = best:GetPivot().Position
+        if Mover.route(CFrame.new(p + Vector3.new(0, 2, 0)), function() return T.ChestAuto end) then
+            touchPart(best:IsA("BasePart") and best or best:FindFirstChildWhichIsA("BasePart", true))
+            ChestVisited[best] = os.clock()
+            task.wait(0.25)
+        else
+            ChestVisited[best] = os.clock() - 120
+        end
+    elseif S.ChestHop then
+        serverHop("Hết rương, đổi server")
+        task.wait(10)
+    end
+end, function() return T.ChestAuto end)
+
+------------------------------------------------------------------
+-- FLY / INFINITE JUMP (chỉ nối sự kiện khi bật)
+------------------------------------------------------------------
+local flyBV, flyConn
+local function stopFly()
+    if flyConn then flyConn:Disconnect() flyConn = nil end
+    if flyBV then pcall(function() flyBV:Destroy() end) flyBV = nil end
+end
+local function flyStep()
+    if not T.Fly then stopFly() return end
+    local r, cam = root(), Workspace.CurrentCamera
+    if not r or not cam then return end
+    if Mover.active then if flyBV then flyBV.Velocity = Vector3.zero end return end
+    if not flyBV or flyBV.Parent ~= r then
+        if flyBV then pcall(function() flyBV:Destroy() end) end
+        flyBV = Instance.new("BodyVelocity")
+        flyBV.Name, flyBV.MaxForce, flyBV.Velocity = "HHubFlyBV", Vector3.new(1e9, 1e9, 1e9), Vector3.zero
+        flyBV.Parent = r
+    end
+    local cf, dir = cam.CFrame, Vector3.zero
+    if UIS:IsKeyDown(Enum.KeyCode.W) then dir = dir + cf.LookVector end
+    if UIS:IsKeyDown(Enum.KeyCode.S) then dir = dir - cf.LookVector end
+    if UIS:IsKeyDown(Enum.KeyCode.D) then dir = dir + cf.RightVector end
+    if UIS:IsKeyDown(Enum.KeyCode.A) then dir = dir - cf.RightVector end
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, 1, 0) end
+    if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.new(0, 1, 0) end
+    local h = hum()
+    if dir.Magnitude == 0 and h and h.MoveDirection.Magnitude > 0 then
+        dir = h.MoveDirection
+        local fwd = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+        if fwd.Magnitude > 0 then dir = dir + Vector3.new(0, cf.LookVector.Y * dir:Dot(fwd.Unit), 0) end
+    end
+    flyBV.Velocity = dir.Magnitude > 0 and dir.Unit * S.FlySpeed or Vector3.zero
+end
+local function setFly(v)
+    T.Fly = v
+    if v and not flyConn then
+        flyConn = RunService.RenderStepped:Connect(function() pcall(flyStep) end)
+    elseif not v then
+        stopFly()
+    end
+end
+conn(UIS.JumpRequest, function()
+    if S.InfJump then
+        local h = hum()
+        if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end)
+
+------------------------------------------------------------------
+-- TÍNH NĂNG LAUNCHER: Anti AFK / Rejoin / Màn hình đen / Fix lag / Chọn phe
+------------------------------------------------------------------
+local function antiAfkClick()
+    safe(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end
+conn(LP.Idled, function() if S.AntiAFK then antiAfkClick() end end)
+loop(240, antiAfkClick, function() return S.AntiAFK end)
+
 local queued = false
 local function queueSelf()
     if queued then return end
@@ -88,26 +777,8 @@ local function queueSelf()
     if q then safe(q, ('loadstring(game:HttpGet("%s"))()'):format(SELF_URL)) end
 end
 queueSelf()
-conn(LP.OnTeleport, function(st)
-    if st == Enum.TeleportState.Started then queueSelf() end
-end)
+conn(LP.OnTeleport, function(st) if st == Enum.TeleportState.Started then queueSelf() end end)
 
----------------------------------------------------------------- 2) ANTI AFK
-local function antiAfkClick()
-    safe(function()
-        VirtualUser:CaptureController()
-        VirtualUser:ClickButton2(Vector2.new())
-    end)
-end
-conn(LP.Idled, function() if S.AntiAFK then antiAfkClick() end end)
-task.spawn(function()
-    while L.run do
-        task.wait(240)
-        if S.AntiAFK then antiAfkClick() end
-    end
-end)
-
----------------------------------------------------------------- 3) TỰ VÀO LẠI KHI BỊ KICK / MẤT KẾT NỐI
 local rejoining = false
 local function rejoin()
     if rejoining or not S.AutoRejoin then return end
@@ -132,46 +803,25 @@ task.spawn(function()
     pcall(function()
         local pg = CoreGui:WaitForChild("RobloxPromptGui", 20)
         local ov = pg and pg:WaitForChild("promptOverlay", 20)
-        if ov then
-            conn(ov.ChildAdded, function(c)
-                if c.Name == "ErrorPrompt" then rejoin() end
-            end)
-        end
+        if ov then conn(ov.ChildAdded, function(c) if c.Name == "ErrorPrompt" then rejoin() end end) end
     end)
 end)
-pcall(function()
-    conn(GuiService.ErrorMessageChanged, function(msg)
-        if msg and msg ~= "" then rejoin() end
-    end)
-end)
-conn(TeleportService.TeleportInitFailed, function()
-    task.wait(3)
-    rejoin()
-end)
+pcall(function() conn(GuiService.ErrorMessageChanged, function(msg) if msg and msg ~= "" then rejoin() end end) end)
+conn(TeleportService.TeleportInitFailed, function() task.wait(3) rejoin() end)
 
----------------------------------------------------------------- 4) MÀN HÌNH ĐEN
 local blackGui
 local function setBlack(v)
     S.BlackScreen = v
     safe(function() RunService:Set3dRenderingEnabled(not v) end)
+    if setfpscap then safe(setfpscap, v and 15 or 60) end
     if v and not blackGui then
         local g = Instance.new("ScreenGui")
-        g.Name = "HHubBlack"
-        g.IgnoreGuiInset = true
-        g.DisplayOrder = 1000
-        g.ResetOnSpawn = false
+        g.Name, g.IgnoreGuiInset, g.DisplayOrder, g.ResetOnSpawn = "HHubBlack", true, 1000, false
         local f = Instance.new("Frame", g)
-        f.Size = UDim2.fromScale(1, 1)
-        f.BackgroundColor3 = Color3.new(0, 0, 0)
-        f.BorderSizePixel = 0
+        f.Size, f.BackgroundColor3, f.BorderSizePixel = UDim2.fromScale(1, 1), Color3.new(0, 0, 0), 0
         local t = Instance.new("TextLabel", f)
-        t.Size = UDim2.fromScale(1, 0.1)
-        t.Position = UDim2.fromScale(0, 0.45)
-        t.BackgroundTransparency = 1
-        t.TextColor3 = Color3.fromRGB(0, 200, 255)
-        t.Font = Enum.Font.GothamBold
-        t.TextSize = 22
-        t.Text = "H-HUB đang chạy nền"
+        t.Size, t.Position, t.BackgroundTransparency = UDim2.fromScale(1, 0.1), UDim2.fromScale(0, 0.45), 1
+        t.TextColor3, t.Font, t.TextSize, t.Text = Color3.fromRGB(0, 200, 255), Enum.Font.GothamBold, 22, "H-HUB đang chạy nền"
         local ok, hui = pcall(function() return gethui and gethui() end)
         g.Parent = (ok and hui) or CoreGui
         blackGui = g
@@ -181,70 +831,38 @@ local function setBlack(v)
     end
 end
 
----------------------------------------------------------------- 5) FIX LAG
-local function lighten(d)
-    if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Smoke")
-        or d:IsA("Fire") or d:IsA("Sparkles") then
+local lagConn
+local function lightenFx(d)
+    if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Smoke") or d:IsA("Fire") or d:IsA("Sparkles") then
         d.Enabled = false
-    elseif d:IsA("Atmosphere") then
-        d.Density = 0
-    elseif d:IsA("PostEffect") or d:IsA("Clouds") then
-        d.Enabled = false
-    elseif d:IsA("Decal") or d:IsA("Texture") then
-        d.Transparency = 1
-    elseif d:IsA("BasePart") then
-        d.Material = Enum.Material.SmoothPlastic
-        d.Reflectance = 0
-        d.CastShadow = false
-        if d:IsA("MeshPart") then d.RenderFidelity = Enum.RenderFidelity.Performance end
     end
 end
-local lagConn
 local function setLag(v)
     S.FixLag = v
     if lagConn then lagConn:Disconnect() lagConn = nil end
-    if not v then return end -- tắt: muốn khôi phục đồ họa thì vào lại game
+    if not v then return end
     safe(function()
         Lighting.GlobalShadows = false
         Lighting.FogEnd = 9e9
-        Lighting.EnvironmentDiffuseScale = 0
-        Lighting.EnvironmentSpecularScale = 0
     end)
     safe(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
     safe(function()
         local t = Workspace:FindFirstChildOfClass("Terrain")
-        if t then
-            t.WaterWaveSize = 0
-            t.WaterWaveSpeed = 0
-            t.WaterReflectance = 0
-            t.WaterTransparency = 1
-        end
+        if t then t.WaterWaveSize, t.WaterWaveSpeed = 0, 0 end
     end)
-    for _, c in ipairs(Lighting:GetChildren()) do safe(lighten, c) end
     task.spawn(function()
         local n = 0
         for _, d in ipairs(Workspace:GetDescendants()) do
-            if not S.FixLag then break end
-            safe(lighten, d)
+            if not S.FixLag or not L.run then break end
+            safe(lightenFx, d)
             n += 1
-            if n % 300 == 0 then task.wait() end
+            if n % 400 == 0 then task.wait() end
         end
     end)
-    lagConn = Workspace.DescendantAdded:Connect(function(d)
-        if S.FixLag then safe(lighten, d) end
-    end)
+    lagConn = Workspace.DescendantAdded:Connect(function(d) pcall(lightenFx, d) end)
     L.conns[#L.conns + 1] = lagConn
-    if setfpscap then safe(setfpscap, 30) end
-    safe(collectgarbage, "collect")
 end
-task.spawn(function()
-    while L.run do
-        task.wait(120)
-        safe(collectgarbage, "step", 500)
-    end
-end)
 
----------------------------------------------------------------- 6) TỰ CHỌN PHE
 local teamBusy = false
 local function chooseTeam()
     if teamBusy or not S.AutoTeam then return end
@@ -254,8 +872,8 @@ local function chooseTeam()
             if not L.run or not S.AutoTeam or LP.Team then break end
             safe(function()
                 local remotes = RS:WaitForChild("Remotes", 10)
-                local commF = remotes and remotes:WaitForChild("CommF_", 10)
-                if commF then commF:InvokeServer("SetTeam", S.Team) end
+                local cf = remotes and remotes:WaitForChild("CommF_", 10)
+                if cf then cf:InvokeServer("SetTeam", S.Team) end
             end)
             task.wait(2)
         end
@@ -263,311 +881,614 @@ local function chooseTeam()
     end)
 end
 
----------------------------------------------------------------- 7) TẢI + NẠP 2 SCRIPT (Core -> Upgrade)
-local CACHE = "HHub/cache/"
-local statusText = "Đang khởi động..."
-local statusLabel
+------------------------------------------------------------------
+-- CẢNH BÁO (chỉ quét thứ nào đang bật, mỗi 6 giây)
+------------------------------------------------------------------
+local BossSet = {}
+for _, n in ipairs({ "Darkbeard", "Don Swan", "Cursed Captain", "Dough King", "rip_indra", "Soul Reaper", "Cake Prince",
+    "Cake Queen", "Diablo", "Urban", "Deandre", "Tyrant of the Skies", "Longma", "Order", "Ice Admiral", "Greybeard",
+    "Thunder God", "Saber Expert", "Awakened Ice Admiral", "Island Empress", "Kilo Admiral", "Captain Elephant",
+    "Beautiful Pirate", "Smoke Admiral", "Fajita", "Jeremy", "Tide Keeper", "The Gorilla King", "Magma Admiral",
+    "Fishman Lord", "Wysper", "Terrorshark", "Lava Golem" }) do BossSet[n] = true end
+local alerted, seenFruit = {}, setmetatable({}, { __mode = "k" })
+local function alert(key, title, text)
+    if not L.toast then return end
+    local now = os.clock()
+    if alerted[key] and now - alerted[key] < 300 then return end
+    alerted[key] = now
+    L.toast(title, text)
+end
+loop(6, function()
+    if S.AlertBoss then
+        local enemies = Workspace:FindFirstChild("Enemies")
+        if enemies then
+            for _, m in ipairs(enemies:GetChildren()) do
+                local n = m.Name:gsub("%s*%[.-%]", "")
+                if BossSet[n] then alert("boss" .. n, "BOSS XUẤT HIỆN", n) end
+            end
+        end
+    end
+    if S.AlertEvents then
+        local wo = Workspace:FindFirstChild("_WorldOrigin")
+        local loc = wo and wo:FindFirstChild("Locations")
+        if loc then
+            for _, n in ipairs({ "Mirage Island", "Kitsune Island", "PrehistoricIsland" }) do
+                if loc:FindFirstChild(n) then alert("ev" .. n, "SỰ KIỆN", n .. " đã xuất hiện") end
+            end
+        end
+        local sb = Workspace:FindFirstChild("SeaBeasts")
+        if sb then
+            for _, m in ipairs(sb:GetChildren()) do alert("sb" .. m.Name, "SEA EVENT", m.Name .. " xuất hiện") end
+        end
+    end
+    if S.AlertMoon then
+        local sky = Lighting:FindFirstChild("Sky")
+        if sky and sky.MoonTextureId == "http://www.roblox.com/asset/?id=9709149431" then alert("moon", "TRĂNG TRÒN", "Moon 5/5") end
+    end
+    if S.AlertFruit then
+        local r = root()
+        for _, f in ipairs(worldFruits()) do
+            if not seenFruit[f.obj] then
+                seenFruit[f.obj] = true
+                L.toast("TRÁI ÁC QUỶ", f.obj.Name .. (r and (" - " .. math.floor((f.part.Position - r.Position).Magnitude) .. " stud") or ""))
+            end
+        end
+    end
+end, function() return S.AlertBoss or S.AlertEvents or S.AlertMoon or S.AlertFruit end)
 
-local function setStatus(t)
-    statusText = t
-    if statusLabel then statusLabel.Text = t end
+------------------------------------------------------------------
+-- THÔNG BÁO NHỎ (không phải bảng điều khiển)
+------------------------------------------------------------------
+local toastGui, toastHolder
+function L.toast(title, text)
+    pcall(function()
+        if not toastGui or not toastGui.Parent then
+            toastGui = Instance.new("ScreenGui")
+            toastGui.Name, toastGui.ResetOnSpawn, toastGui.DisplayOrder, toastGui.IgnoreGuiInset = "HHubAllToast", false, 960, true
+            local ok, hui = pcall(function() return gethui and gethui() end)
+            toastGui.Parent = (ok and hui) or LP:WaitForChild("PlayerGui")
+            toastHolder = Instance.new("Frame", toastGui)
+            toastHolder.AnchorPoint, toastHolder.Position = Vector2.new(1, 1), UDim2.new(1, -14, 1, -70)
+            toastHolder.Size, toastHolder.BackgroundTransparency = UDim2.fromOffset(264, 240), 1
+            local ll = Instance.new("UIListLayout", toastHolder)
+            ll.Padding, ll.VerticalAlignment, ll.HorizontalAlignment = UDim.new(0, 6), Enum.VerticalAlignment.Bottom, Enum.HorizontalAlignment.Right
+        end
+        local f = Instance.new("Frame", toastHolder)
+        f.Size, f.BackgroundColor3, f.BackgroundTransparency, f.BorderSizePixel = UDim2.fromOffset(260, 42), Color3.fromRGB(5, 10, 20), 0.12, 0
+        Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
+        local a = Instance.new("TextLabel", f)
+        a.Position, a.Size, a.BackgroundTransparency = UDim2.fromOffset(10, 3), UDim2.new(1, -20, 0, 16), 1
+        a.Text, a.TextColor3, a.Font, a.TextSize, a.TextXAlignment = tostring(title), Color3.fromRGB(0, 200, 255), Enum.Font.GothamBold, 11, Enum.TextXAlignment.Left
+        local b = Instance.new("TextLabel", f)
+        b.Position, b.Size, b.BackgroundTransparency = UDim2.fromOffset(10, 20), UDim2.new(1, -20, 0, 18), 1
+        b.Text, b.TextColor3, b.Font, b.TextSize, b.TextXAlignment, b.TextTruncate = tostring(text), Color3.fromRGB(232, 244, 255), Enum.Font.Gotham, 11, Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
+        task.delay(4.5, function() if f.Parent then f:Destroy() end end)
+    end)
 end
 
-local function fetch(sc)
+------------------------------------------------------------------
+-- NẠP CORE (chạy trong luồng riêng, theo dõi chỗ bị treo, giảm tải vòng wait cũ)
+------------------------------------------------------------------
+local Core = { done = false, ok = false, err = nil, thread = nil, t0 = 0, from = "?" }
+local CACHE_FILE = "HHub/cache/" .. CORE_FILE
+
+local function fetchCore()
     for attempt = 1, 3 do
-        local ok, res = pcall(game.HttpGet, game, sc.url .. "?t=" .. os.time(), true)
+        local ok, res = pcall(game.HttpGet, game, BASE .. CORE_FILE .. "?t=" .. os.time(), true)
         if ok and type(res) == "string" and #res > 100 and not res:find("^404") then
             safe(function()
                 if makefolder then
                     if not isfolder("HHub") then makefolder("HHub") end
                     if not isfolder("HHub/cache") then makefolder("HHub/cache") end
                 end
-                writefile(CACHE .. sc.file, res)
+                writefile(CACHE_FILE, res)
             end)
             return res, "github"
         end
         task.wait(1.5 * attempt)
     end
-    if isfile and isfile(CACHE .. sc.file) then return readfile(CACHE .. sc.file), "cache" end
+    if isfile and isfile(CACHE_FILE) then return readfile(CACHE_FILE), "cache" end
 end
 
-local function loadScript(sc)
-    -- trả về: ok, canRetry (chỉ true khi lỗi xảy ra TRƯỚC khi script chạy)
-    local src, from = fetch(sc)
-    if not src then warn("[HHub] không tải được " .. sc.file) return false, true end
-    local fn, err = loadstring(src, "=" .. sc.file)
-    if not fn then warn("[HHub] lỗi cú pháp " .. sc.file .. ": " .. tostring(err)) return false, false end
-    local ok, e = pcall(fn)
-    if not ok then
-        warn("[HHub] lỗi chạy " .. sc.file .. ": " .. tostring(e))
-        -- script đã chạy dở: dọn phần đã tạo, tuyệt đối không chạy lại để tránh chồng
-        local hub = sc.ready(genv)
-        if type(hub) == "table" and hub.Unload then pcall(hub.Unload) end
-        return false, false
+-- wait() cũ của core chạy ~30 lần/giây trong hàng chục vòng lặp: ép tối thiểu 0.1s
+local function slowWait(t)
+    t = tonumber(t) or 0
+    if t < 0.1 then t = 0.1 end
+    return task.wait(t)
+end
+local function quietWarn(...)
+    local w = L.warns
+    w[#w + 1] = table.concat({ ... }, " ")
+    if #w > 30 then table.remove(w, 1) end
+end
+
+local function startCore()
+    Core.t0 = os.clock()
+    local src, from = fetchCore()
+    if not src then Core.err, Core.done = "Không tải được " .. CORE_FILE, true return end
+    Core.from = from
+    local fn, err = loadstring(src, "=" .. CORE_FILE)
+    if not fn then Core.err, Core.done = "Lỗi cú pháp: " .. tostring(err), true return end
+    pcall(function()
+        local base = getfenv(fn)
+        setfenv(fn, setmetatable({ wait = slowWait, warn = quietWarn }, {
+            __index = base,
+            __newindex = function(_, k, v) base[k] = v end,
+        }))
+    end)
+    Core.thread = task.spawn(function()
+        local ok, e = pcall(fn)
+        Core.done, Core.ok = true, ok
+        if not ok then
+            Core.err = tostring(e)
+            local hub = genv.HHubBloxFruits
+            if type(hub) == "table" and hub.Unload then pcall(hub.Unload) end
+        end
+        installLegacy()
+    end)
+end
+
+local function coreStatus()
+    if Core.done then
+        return Core.ok and ("Core đã chạy (" .. Core.from .. ")") or ("Core LỖI: " .. tostring(Core.err))
     end
-    print(("[HHub] %s nạp từ %s"):format(sc.file, from))
-    return true, false
+    local s = string.format("Core đang khởi tạo %ds", math.floor(os.clock() - Core.t0))
+    if L.stuckLine then s = s .. " - treo gần dòng " .. L.stuckLine end
+    return s
 end
 
-local function waitReady(sc, timeout)
-    local t0 = os.clock()
-    while L.run and os.clock() - t0 < (timeout or 25) do
-        if sc.ready(genv) then return true end
-        task.wait(0.3)
+loop(5, function()
+    if Core.done or not Core.thread or os.clock() - Core.t0 < 20 then return end
+    local okT, tb = pcall(debug.traceback, Core.thread)
+    if okT and type(tb) == "string" then
+        L.stuckLine = tb:match(CORE_FILE .. ":(%d+)") or tb:match("hhub_core[^:]*:(%d+)")
     end
-    return false
-end
+end, function() return not Core.done end)
 
--- bật 1 tính năng của Core (ưu tiên qua toggle để giao diện đồng bộ)
-local function enableCore(key)
+------------------------------------------------------------------
+-- BẤM NÚT CỦA CORE (để giao diện đồng bộ) + KHÔI PHỤC CHỨC NĂNG
+------------------------------------------------------------------
+local function findCoreGui()
+    local ok, hui = pcall(function() return gethui and gethui() end)
+    for _, p in ipairs({ ok and hui or LP:FindFirstChildOfClass("PlayerGui"), LP:FindFirstChildOfClass("PlayerGui") }) do
+        local g = p and p:FindFirstChild("HHubCompanion")
+        if g then return g end
+    end
+end
+local function enableCore(item)
     local hub = genv.HHubBloxFruits
-    if not hub then return false end
-    local t = hub.Toggles and hub.Toggles[key]
-    if t and t.Set then
-        safe(t.Set, true)
-        return true
+    local cfg = hub and hub.Config
+    if not cfg then return false end
+    if cfg[item.key] == true then return true end
+    local gui = findCoreGui()
+    if gui and firesignal then
+        for _, d in ipairs(gui:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text == item.label then
+                local btn = d.Parent and d.Parent:FindFirstChildWhichIsA("TextButton")
+                if btn and pcall(firesignal, btn.Activated) and cfg[item.key] == true then return true end
+            end
+        end
     end
-    if hub.Config and hub.Config[key] ~= nil then
-        hub.Config[key] = true
-        return true
-    end
-    return false
+    cfg[item.key] = true
+    return true
 end
 
----------------------------------------------------------------- 8) MENU BẬT / TẮT
-local Apply = {
-    BlackScreen = setBlack,
-    FixLag      = setLag,
-    AntiAFK     = function(v) S.AntiAFK = v end,
-    AutoRejoin  = function(v) S.AutoRejoin = v end,
-    AutoTeam    = function(v) S.AutoTeam = v if v then chooseTeam() end end,
-    AutoStart   = function(v)
-        S.AutoStart = v
-        if v then
-            task.spawn(function()
-                for _, k in ipairs(REMEMBER_KEYS) do
-                    if S.Remember[k] then enableCore(k) end
-                end
+------------------------------------------------------------------
+-- GIAO DIỆN: MỘT TAB "NÂNG CẤP" NẰM TRONG BẢNG H-HUB CHÍNH
+------------------------------------------------------------------
+local C = {
+    bg = Color3.fromRGB(5, 10, 20), panel = Color3.fromRGB(10, 22, 42), acc = Color3.fromRGB(0, 200, 255),
+    text = Color3.fromRGB(232, 244, 255), mute = Color3.fromRGB(128, 160, 190), off = Color3.fromRGB(26, 38, 58),
+    red = Color3.fromRGB(190, 50, 70), blue = Color3.fromRGB(25, 105, 255),
+}
+local function mk(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+local function round(o, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
+
+local function buildUI(Page)
+    mk("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, Page)
+    local function card(h)
+        local f = mk("Frame", { Size = UDim2.new(1, -8, 0, h or 34), BackgroundColor3 = C.panel, BackgroundTransparency = 0.45,
+            BorderSizePixel = 0 }, Page)
+        round(f, 8)
+        return f
+    end
+    local function section(text)
+        mk("TextLabel", { Size = UDim2.new(1, -8, 0, 22), BackgroundTransparency = 1, Text = "▍" .. text, TextColor3 = C.acc,
+            Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left }, Page)
+    end
+    local function info(h)
+        return mk("TextLabel", { Position = UDim2.fromOffset(10, 2), Size = UDim2.new(1, -20, 1, -4), BackgroundTransparency = 1,
+            Text = "--", TextColor3 = C.text, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left }, card(h or 40))
+    end
+    local function button(text, cb, col)
+        local b = mk("TextButton", { Size = UDim2.new(1, -8, 0, 32), BackgroundColor3 = col or C.panel, BackgroundTransparency = 0.35,
+            Text = text, TextColor3 = C.text, Font = Enum.Font.GothamSemibold, TextSize = 11, BorderSizePixel = 0 }, Page)
+        round(b, 8)
+        b.Activated:Connect(function() safe(cb) end)
+    end
+    local function toggle(text, getv, setv)
+        local row = card(34)
+        mk("TextLabel", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -64, 1, 0), BackgroundTransparency = 1, Text = text,
+            TextColor3 = C.text, Font = Enum.Font.GothamMedium, TextSize = 11, TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left }, row)
+        local b = mk("TextButton", { Size = UDim2.fromOffset(40, 20), Position = UDim2.new(1, -50, 0.5, -10), Text = "",
+            BorderSizePixel = 0, AutoButtonColor = false }, row)
+        round(b, 10)
+        local k = mk("Frame", { Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, b)
+        round(k, 7)
+        local function paint()
+            local on = getv()
+            b.BackgroundColor3 = on and C.acc or C.off
+            k.Position = on and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
+        end
+        b.Activated:Connect(function()
+            safe(setv, not getv())
+            paint()
+            save()
+        end)
+        paint()
+    end
+    local function stepper(text, key, mn, mx, step)
+        local row = card(34)
+        mk("TextLabel", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -150, 1, 0), BackgroundTransparency = 1, Text = text,
+            TextColor3 = C.text, Font = Enum.Font.GothamMedium, TextSize = 11, TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left }, row)
+        local val = mk("TextLabel", { Size = UDim2.fromOffset(52, 24), Position = UDim2.new(1, -88, 0.5, -12), BackgroundTransparency = 1,
+            Text = tostring(S[key]), TextColor3 = C.acc, Font = Enum.Font.GothamBold, TextSize = 12 }, row)
+        local function btn(label, x, dir)
+            local b = mk("TextButton", { Text = label, Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, x, 0.5, -12),
+                BackgroundColor3 = C.blue, BackgroundTransparency = 0.35, TextColor3 = C.text, Font = Enum.Font.GothamBold,
+                TextSize = 14, BorderSizePixel = 0 }, row)
+            round(b, 6)
+            b.Activated:Connect(function()
+                S[key] = math.clamp(S[key] + dir * step, mn, mx)
+                val.Text = tostring(S[key])
+                save()
             end)
         end
-    end,
-}
-
-local menu = Instance.new("ScreenGui")
-menu.Name = "HHubMenu"
-menu.ResetOnSpawn = false
-menu.DisplayOrder = 2000
-do
-    local ok, hui = pcall(function() return gethui and gethui() end)
-    menu.Parent = (ok and hui) or CoreGui
-end
-
-local FULL_H, MIN_H = 336, 30
-local frame = Instance.new("Frame", menu)
-frame.Size = UDim2.fromOffset(230, FULL_H)
-frame.Position = UDim2.fromOffset(10, 10)
-frame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
-frame.BorderSizePixel = 0
-frame.ClipsDescendants = true
-Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-
-local title = Instance.new("TextLabel", frame)
-title.Size = UDim2.new(1, 0, 0, 30)
-title.BackgroundColor3 = Color3.fromRGB(0, 120, 200)
-title.BorderSizePixel = 0
-title.Font = Enum.Font.GothamBold
-title.TextSize = 14
-title.TextColor3 = Color3.new(1, 1, 1)
-title.Text = "H-HUB LAUNCHER  (RCtrl+H)"
-Instance.new("UICorner", title).CornerRadius = UDim.new(0, 8)
-
-local minBtn = Instance.new("TextButton", title)
-minBtn.Size = UDim2.fromOffset(26, 22)
-minBtn.Position = UDim2.new(1, -30, 0, 4)
-minBtn.BackgroundColor3 = Color3.fromRGB(0, 80, 140)
-minBtn.BorderSizePixel = 0
-minBtn.Font = Enum.Font.GothamBold
-minBtn.TextSize = 16
-minBtn.TextColor3 = Color3.new(1, 1, 1)
-minBtn.Text = "–"
-Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
-local minimized = false
-minBtn.MouseButton1Click:Connect(function()
-    minimized = not minimized
-    frame.Size = UDim2.fromOffset(230, minimized and MIN_H or FULL_H)
-    minBtn.Text = minimized and "+" or "–"
-end)
-
--- kéo menu
-do
-    local dragging, startPos, startInput
-    conn(title.InputBegan, function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, startPos, startInput = true, frame.Position, i.Position
-        end
-    end)
-    conn(UIS.InputChanged, function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - startInput
-            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end)
-    conn(UIS.InputEnded, function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-end
-
-local buttons = {}
-local function paint(btn, label, on)
-    btn.Text = label .. ": " .. (on and "BẬT" or "TẮT")
-    btn.BackgroundColor3 = on and Color3.fromRGB(0, 150, 90) or Color3.fromRGB(150, 50, 50)
-end
-local function addToggle(order, label, key)
-    local b = Instance.new("TextButton", frame)
-    b.Size = UDim2.new(1, -20, 0, 32)
-    b.Position = UDim2.fromOffset(10, 38 + (order - 1) * 38)
-    b.BorderSizePixel = 0
-    b.Font = Enum.Font.GothamMedium
-    b.TextSize = 13
-    b.TextColor3 = Color3.new(1, 1, 1)
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-    paint(b, label, S[key])
-    b.MouseButton1Click:Connect(function()
-        S[key] = not S[key]
-        Apply[key](S[key])
-        paint(b, label, S[key])
-        save()
-    end)
-    buttons[key] = { btn = b, label = label }
-end
-
-addToggle(1, "Màn hình đen", "BlackScreen")
-addToggle(2, "Anti AFK", "AntiAFK")
-addToggle(3, "Fix lag", "FixLag")
-addToggle(4, "Tự vào lại khi kick", "AutoRejoin")
-addToggle(5, "Tự chọn phe", "AutoTeam")
-addToggle(6, "Tự bật lại chức năng", "AutoStart")
-
-local teamBtn = Instance.new("TextButton", frame)
-teamBtn.Size = UDim2.new(1, -20, 0, 32)
-teamBtn.Position = UDim2.fromOffset(10, 38 + 6 * 38)
-teamBtn.BorderSizePixel = 0
-teamBtn.Font = Enum.Font.GothamMedium
-teamBtn.TextSize = 13
-teamBtn.TextColor3 = Color3.new(1, 1, 1)
-teamBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 90)
-Instance.new("UICorner", teamBtn).CornerRadius = UDim.new(0, 6)
-teamBtn.Text = "Phe: " .. S.Team
-teamBtn.MouseButton1Click:Connect(function()
-    S.Team = (S.Team == "Pirates") and "Marines" or "Pirates"
-    genv.Settings.JoinTeam = S.Team
-    teamBtn.Text = "Phe: " .. S.Team
-    save()
-end)
-
-statusLabel = Instance.new("TextLabel", frame)
-statusLabel.Size = UDim2.new(1, -20, 0, 32)
-statusLabel.Position = UDim2.fromOffset(10, 38 + 7 * 38)
-statusLabel.BackgroundTransparency = 1
-statusLabel.Font = Enum.Font.Gotham
-statusLabel.TextSize = 11
-statusLabel.TextWrapped = true
-statusLabel.TextColor3 = Color3.fromRGB(180, 200, 220)
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.Text = statusText
-
-conn(UIS.InputBegan, function(i, processed)
-    if processed or not UIS:IsKeyDown(Enum.KeyCode.RightControl) then return end
-    if i.KeyCode == Enum.KeyCode.H then
-        frame.Visible = not frame.Visible
-    elseif i.KeyCode == Enum.KeyCode.B then
-        S.BlackScreen = not S.BlackScreen
-        setBlack(S.BlackScreen)
-        paint(buttons.BlackScreen.btn, buttons.BlackScreen.label, S.BlackScreen)
-        save()
+        btn("-", -116, -1)
+        btn("+", -32, 1)
     end
-end)
+    local function cycle(text, getList, onChange)
+        local row = card(34)
+        mk("TextLabel", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0.38, 0, 1, 0), BackgroundTransparency = 1, Text = text,
+            TextColor3 = C.text, Font = Enum.Font.GothamMedium, TextSize = 11, TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left }, row)
+        local idx = 1
+        local b = mk("TextButton", { Size = UDim2.new(0.58, -10, 0, 24), Position = UDim2.new(0.42, 0, 0.5, -12), BackgroundColor3 = C.blue,
+            BackgroundTransparency = 0.35, Text = "...", TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 10,
+            BorderSizePixel = 0, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+        round(b, 6)
+        local function refresh()
+            local list = getList()
+            if #list == 0 then b.Text = "(trống)" onChange(nil) return end
+            if idx > #list then idx = 1 end
+            b.Text = list[idx]
+            onChange(list[idx])
+        end
+        b.Activated:Connect(function()
+            local list = getList()
+            if #list == 0 then return end
+            idx = idx % #list + 1
+            safe(refresh)
+        end)
+        safe(refresh)
+        return refresh
+    end
+    local function input(text, placeholder, cb)
+        local row = card(54)
+        mk("TextLabel", { Position = UDim2.fromOffset(10, 2), Size = UDim2.new(1, -20, 0, 18), BackgroundTransparency = 1, Text = text,
+            TextColor3 = C.text, Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left }, row)
+        local box = mk("TextBox", { Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 24), BackgroundColor3 = C.bg,
+            BackgroundTransparency = 0.2, Text = "", PlaceholderText = placeholder, PlaceholderColor3 = C.mute, TextColor3 = C.text,
+            Font = Enum.Font.Gotham, TextSize = 11, ClearTextOnFocus = false, BorderSizePixel = 0 }, row)
+        round(box, 6)
+        box.FocusLost:Connect(function(enter) if enter and box.Text ~= "" then safe(cb, box.Text) end end)
+    end
+    local function tgS(text, key, extra)
+        toggle(text, function() return S[key] end, function(v) S[key] = v if extra then extra(v) end end)
+    end
+    local function tgT(text, key, extra)
+        toggle(text, function() return T[key] end, function(v) T[key] = v if extra then extra(v) end end)
+    end
 
----------------------------------------------------------------- KHỞI ĐỘNG
+    section("TRẠNG THÁI")
+    local hudLabel, coreLabel = info(44), info(36)
+
+    section("HỆ THỐNG / NỀN")
+    tgS("Màn hình đen (tiết kiệm CPU/GPU)", "BlackScreen", setBlack)
+    tgS("Fix lag (tắt hiệu ứng, bóng, giảm đồ họa)", "FixLag", setLag)
+    tgS("Anti AFK", "AntiAFK")
+    tgS("Tự vào lại khi kick / mất kết nối", "AutoRejoin")
+    tgS("Tự chọn phe khi vào game", "AutoTeam", function(v) if v then chooseTeam() end end)
+    button("Phe: " .. S.Team .. "  (bấm để đổi)", function()
+        S.Team = (S.Team == "Pirates") and "Marines" or "Pirates"
+        genv.Settings.JoinTeam = S.Team
+        L.toast("PHE", "Đã chọn " .. S.Team .. " (áp dụng lần vào sau)")
+        save()
+    end)
+    tgS("Tự bật lại chức năng farm sau khi vào game", "AutoStart")
+    tgS("Ẩn nút dock ♪ ✧ (gọn giao diện)", "HideDock", function() L.applyDock() end)
+
+    section("DI CHUYỂN CHỐNG GIẬT")
+    tgS("Dùng cổng game khi cổng gần đích hơn", "UsePortals")
+    stepper("Tốc độ di chuyển (stud/s)", "MoverSpeed", 100, 600, 25)
+    stepper("Độ cao bay băng biển (0 = tắt)", "SafeY", 0, 1500, 50)
+    tgS("Noclip", "Noclip")
+    tgT("Fly (WASD/Space/Shift, mobile theo joystick)", "Fly", setFly)
+    stepper("Tốc độ Fly", "FlySpeed", 30, 400, 10)
+    tgS("Infinite Jump", "InfJump")
+    button("■ DỪNG DI CHUYỂN NGAY", function() Mover.cancel() L.toast("DI CHUYỂN", "Đã dừng") end, C.red)
+
+    section("TELEPORT")
+    local selIsland, selPlayer
+    local refreshIslands = cycle("Chọn đảo", function()
+        local out = {}
+        for _, it in ipairs(Islands[curSea()] or {}) do out[#out + 1] = it[1] end
+        return out
+    end, function(v) selIsland = v end)
+    button("➤ TELE TỚI ĐẢO ĐÃ CHỌN", function() if selIsland then teleIsland(selIsland) end end, C.blue)
+    tgS("Tự đặt điểm hồi sinh khi tới nơi", "AutoSpawnOnArrive")
+    local refreshPlayers = cycle("Người chơi", function()
+        local out = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP then out[#out + 1] = p.Name end
+        end
+        return out
+    end, function(v) selPlayer = v end)
+    button("➤ TELE TỚI NGƯỜI CHƠI", function()
+        local p = selPlayer and Players:FindFirstChild(selPlayer)
+        local r = p and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+        if r then teleTo(r.Position, p.Name) else L.toast("TELEPORT", "Người chơi không có nhân vật") end
+    end)
+    button("↻ Làm mới danh sách đảo/người chơi", function() refreshIslands() refreshPlayers() end)
+    input("Tele tới toạ độ", "x, y, z", function(t)
+        local x, y, z = t:match("(-?[%d%.]+)[,%s]+(-?[%d%.]+)[,%s]+(-?[%d%.]+)")
+        if x then teleTo(Vector3.new(tonumber(x), tonumber(y), tonumber(z)), "toạ độ") else L.toast("TELEPORT", "Sai định dạng x, y, z") end
+    end)
+    input("Tele tới NPC / vật thể theo tên", "ví dụ: Alchemist", function(t)
+        local p, name = findNamed(t)
+        if p then teleTo(p, name) else L.toast("TELEPORT", "Không tìm thấy: " .. t) end
+    end)
+    button("⌂ Đặt điểm hồi sinh tại đây", function() L.toast("HỒI SINH", setSpawn() and "Đã gửi SetSpawnPoint" or "Thất bại") end)
+
+    section("RANDOM TRÁI ÁC QUỶ")
+    local rfLabel = info(52)
+    button("RANDOM NGAY (tôn trọng thời gian chờ)", function()
+        spawnSafe(function() local _, m = RF.once(false) L.toast("RANDOM TRÁI", m) end)
+    end, C.blue)
+    button("ÉP RANDOM NGAY (bỏ qua thời gian chờ)", function()
+        spawnSafe(function() local _, m = RF.once(true) L.toast("RANDOM TRÁI", m) end)
+    end)
+    button("Xóa thời gian chờ", function() RF.nextAt, RF.fails = 0, 0 syncLegacyRF() L.toast("RANDOM TRÁI", "Đã xóa khóa") end)
+    tgT("Tự random khi hết thời gian chờ", "RFAuto", function(v) if v then RF.nextAt = 0 syncLegacyRF() end end)
+    stepper("Chờ sau khi random thành công (giây)", "RFCooldown", 0, 14400, 300)
+
+    section("NHẶT TRÁI / RƯƠNG")
+    tgT("Auto nhặt trái (bộ di chuyển mới)", "FruitAuto")
+    tgS("Tự cất trái vào kho sau khi nhặt", "FruitStore")
+    button("Cất toàn bộ trái đang cầm vào kho", function()
+        spawnSafe(function() L.toast("KHO TRÁI", "Đã cất " .. storeAllFruits() .. " trái") end)
+    end)
+    tgT("Auto nhặt rương", "ChestAuto")
+    tgS("Hết rương thì đổi server", "ChestHop")
+
+    section("CẢNH BÁO")
+    tgS("Boss xuất hiện", "AlertBoss")
+    tgS("Sự kiện (Mirage/Kitsune/Prehistoric/Sea Beast)", "AlertEvents")
+    tgS("Trăng tròn", "AlertMoon")
+    tgS("Trái ác quỷ xuất hiện", "AlertFruit")
+
+    section("SERVER")
+    stepper("Server Hop: số người tối thiểu", "HopMinPlayers", 0, 20, 1)
+    button("Server Hop thông minh", function() serverHop("Theo yêu cầu") end)
+    button("Rejoin server hiện tại", function()
+        pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) end)
+    end)
+    button("Sao chép JobId", function()
+        if setclipboard then setclipboard(game.JobId) L.toast("JOBID", "Đã sao chép") end
+    end)
+
+    section("GỠ")
+    button("Gỡ toàn bộ H-HUB (core + nâng cấp)", function() L.Stop() end, C.red)
+
+    -- HUD: chỉ cập nhật khi tab đang hiện, mỗi 1 giây
+    loop(1, function()
+        UI.visible = (UI.page and UI.page.Visible and UI.root and UI.root.Visible) and true or false
+        if not UI.visible then return end
+        local ping = 0
+        pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
+        local d = LP:FindFirstChild("Data")
+        local beli, frag = d and d:FindFirstChild("Beli"), d and d:FindFirstChild("Fragments")
+        hudLabel.Text = string.format("FPS %d | Ping %dms | Lv %d | Sea %d | %s\nBeli %s | Fragments %s", fps, ping, level(),
+            curSea(), fmtTime(os.clock() - Core.t0), beli and tostring(beli.Value) or "?", frag and tostring(frag.Value) or "?")
+        coreLabel.Text = string.format("%s\nDi chuyển: %s | Bị kéo lại: %d | Tốc độ thực %d%%%s", coreStatus(), Mover.status,
+            Mover.snapTotal, math.floor(Mover.factor * 100), L.lastErr and ("\nLỗi gần nhất: " .. L.lastErr:sub(1, 80)) or "")
+        local w = RF.nextAt - os.clock()
+        rfLabel.Text = string.format("%s\nLượt thành công: %d | %s", RF.status, RF.total,
+            w > 0 and ("Lượt kế tiếp sau " .. fmtTime(w)) or "Sẵn sàng random")
+    end)
+end
+
+-- Ẩn/hiện nút dock ♪ ✧ của core
+function L.applyDock()
+    local gui = findCoreGui()
+    if not gui then return end
+    for _, o in ipairs(gui:GetChildren()) do
+        if o:IsA("TextButton") and (o.Text == "♪" or o.Text == "✧") then o.Visible = not S.HideDock end
+    end
+end
+
+-- Chèn tab vào bảng chính của core
+local function injectTab(gui)
+    local Main = gui:FindFirstChild("Main")
+    if not Main then return false end
+    local tabCol, content
+    for _, c in ipairs(Main:GetChildren()) do
+        if c:IsA("ScrollingFrame") and c.Position.X.Offset == 10 then tabCol = c end
+        if c:IsA("Frame") and c.Position.X.Offset == 152 and c.Position.Y.Offset == 52 then content = c end
+    end
+    if not tabCol or not content then return false end
+    local tmpl
+    for _, b in ipairs(tabCol:GetChildren()) do
+        if b:IsA("TextButton") then tmpl = b break end
+    end
+    local myBtn
+    if tmpl then
+        myBtn = tmpl:Clone()
+    else
+        myBtn = mk("TextButton", { Size = UDim2.new(1, -4, 0, 34), BackgroundColor3 = C.acc, BorderSizePixel = 0,
+            Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left }, nil)
+        round(myBtn, 8)
+    end
+    myBtn.Name, myBtn.Text, myBtn.LayoutOrder = "HHubAllTab", "   ⚙  Nâng cấp", 999
+    myBtn.Parent = tabCol
+    local page = mk("ScrollingFrame", { Name = "HHubAllPage", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.acc, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false }, content)
+
+    local function paintMine(sel)
+        myBtn.BackgroundTransparency = sel and 0.55 or 0.85
+        myBtn.TextColor3 = sel and C.text or C.mute
+        local bar = myBtn:FindFirstChildOfClass("Frame")
+        if bar then bar.Visible = sel end
+    end
+    paintMine(false)
+    myBtn.Activated:Connect(function()
+        for _, p in ipairs(content:GetChildren()) do
+            if p:IsA("ScrollingFrame") then p.Visible = (p == page) end
+        end
+        for _, b in ipairs(tabCol:GetChildren()) do
+            if b:IsA("TextButton") and b ~= myBtn then
+                b.BackgroundTransparency, b.TextColor3 = 0.85, C.mute
+                local bar = b:FindFirstChildOfClass("Frame")
+                if bar then bar.Visible = false end
+            end
+        end
+        paintMine(true)
+    end)
+    local function hook(b)
+        if b:IsA("TextButton") and b ~= myBtn then
+            b.Activated:Connect(function() page.Visible = false paintMine(false) end)
+        end
+    end
+    for _, b in ipairs(tabCol:GetChildren()) do hook(b) end
+    L.conns[#L.conns + 1] = tabCol.ChildAdded:Connect(function(b) pcall(hook, b) end)
+
+    UI.root, UI.page = Main, page
+    buildUI(page)
+    L.applyDock()
+    return true
+end
+
+-- Cửa sổ dự phòng (chỉ khi bảng chính của core không lên)
+local function fallbackWindow()
+    local ok, hui = pcall(function() return gethui and gethui() end)
+    local g = mk("ScreenGui", { Name = "HHubAllWindow", ResetOnSpawn = false, DisplayOrder = 950 }, (ok and hui) or LP:WaitForChild("PlayerGui"))
+    local f = mk("Frame", { Size = UDim2.fromOffset(320, 400), Position = UDim2.fromOffset(10, 60), BackgroundColor3 = C.bg,
+        BackgroundTransparency = 0.2, BorderSizePixel = 0, Active = true, Draggable = true }, g)
+    round(f, 10)
+    mk("TextLabel", { Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = C.panel, Text = "H-HUB (dự phòng) - Core chưa lên",
+        TextColor3 = C.acc, Font = Enum.Font.GothamBold, TextSize = 12, BorderSizePixel = 0 }, f)
+    local page = mk("ScrollingFrame", { Position = UDim2.fromOffset(6, 32), Size = UDim2.new(1, -12, 1, -38), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, f)
+    UI.root, UI.page = f, page
+    L.conns[#L.conns + 1] = { Disconnect = function() pcall(function() g:Destroy() end) end }
+    buildUI(page)
+end
+
+------------------------------------------------------------------
+-- KHỞI ĐỘNG
+------------------------------------------------------------------
 setBlack(S.BlackScreen)
 setLag(S.FixLag)
 
 task.spawn(function()
-    -- 1) chọn phe
-    setStatus("Đang chọn phe...")
+    -- nhãn trạng thái nhỏ khi đang nạp (xóa sau khi giao diện lên)
+    local loaderGui = mk("ScreenGui", { Name = "HHubAllLoading", ResetOnSpawn = false, DisplayOrder = 2000 },
+        (function() local ok, h = pcall(function() return gethui and gethui() end) return (ok and h) or CoreGui end)())
+    local lbl = mk("TextLabel", { Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(300, 22), BackgroundColor3 = C.bg,
+        BackgroundTransparency = 0.3, TextColor3 = C.acc, Font = Enum.Font.GothamBold, TextSize = 12, Text = "H-HUB: đang khởi động...",
+        BorderSizePixel = 0 }, loaderGui)
+    round(lbl, 6)
+
     chooseTeam()
     local t0 = os.clock()
     while L.run and S.AutoTeam and not LP.Team and os.clock() - t0 < 45 do task.wait(0.5) end
-
-    -- 2) chờ dữ liệu người chơi sẵn sàng
     t0 = os.clock()
     while L.run and os.clock() - t0 < 30 do
         local d = LP:FindFirstChild("Data")
         if d and d:FindFirstChild("Level") and LP.Character then break end
         task.wait(0.5)
     end
-    task.wait(2)
+    task.wait(1)
 
-    -- 3) nạp lần lượt Core -> Upgrade
-    local loaded = {}
-    for _, sc in ipairs(SCRIPTS) do
-        if not L.run then return end
-        setStatus("Đang nạp " .. sc.name .. "...")
-        local ok, canRetry = false, false
-        for attempt = 1, 3 do
-            ok, canRetry = loadScript(sc)
-            if ok or not canRetry then break end
-            task.wait(3 * attempt)
-        end
-        if ok then ok = waitReady(sc, 25) end
-        loaded[#loaded + 1] = sc.name .. (ok and " ✓" or " ✗")
-        setStatus(table.concat(loaded, " | "))
-        task.wait(1.5)
+    startCore()
+    while L.run and not Core.done and os.clock() - Core.t0 < 90 do
+        lbl.Text = "H-HUB: " .. coreStatus()
+        task.wait(1)
     end
+    installLegacy()
+    pcall(refreshRemoteCache)
 
-    -- 4) Launcher giữ quyền tự vào lại; tắt bản trùng bên Upgrade để khỏi teleport 2 lần
-    local up = genv.HHubUpgrade
-    if up and up.Cfg then up.Cfg.AutoRejoin = false end
+    local gui = findCoreGui()
+    if not (gui and injectTab(gui)) then fallbackWindow() end
+    lbl.Text = "H-HUB: " .. coreStatus()
+    task.delay(6, function() pcall(function() loaderGui:Destroy() end) end)
 
-    -- 5) bật lại những chức năng Core đã bị ép tắt mà trước đó bạn đang bật
-    local restored = {}
+    -- bật lại các chức năng đã nhớ (bấm đúng nút của core)
     if S.AutoStart and L.run then
         task.wait(3)
-        for _, k in ipairs(REMEMBER_KEYS) do
+        for _, item in ipairs(REMEMBER) do
             if not L.run then return end
-            if S.Remember[k] and enableCore(k) then restored[#restored + 1] = k end
+            if S.Remember[item.key] then safe(enableCore, item) end
             task.wait(0.4)
         end
     end
-    setStatus(table.concat(loaded, " | ") .. "\nĐã bật lại: " .. (#restored > 0 and table.concat(restored, ", ") or "không có"))
 
-    -- 6) từ giờ ghi nhớ trạng thái các nút này để lần vào lại bật đúng như cũ
-    while L.run do
-        task.wait(5)
+    -- làm mới cache remote định kỳ + ghi nhớ trạng thái nút
+    loop(8, refreshRemoteCache, function() return Core.ok end)
+    loop(10, function()
         local hub = genv.HHubBloxFruits
-        if S.AutoStart and hub and hub.Config then
-            local changed = false
-            for _, k in ipairs(REMEMBER_KEYS) do
-                local v = hub.Config[k] == true
-                if S.Remember[k] ~= v then
-                    S.Remember[k] = v
-                    changed = true
-                end
-            end
-            if changed then save() end
+        if not (S.AutoStart and hub and hub.Config) then return end
+        local changed = false
+        for _, item in ipairs(REMEMBER) do
+            local v = hub.Config[item.key] == true
+            if S.Remember[item.key] ~= v then S.Remember[item.key] = v changed = true end
         end
-    end
+        if changed then save() end
+    end)
 end)
 
 function L.Stop()
     L.run = false
+    genv.HHubHookActive = false
+    genv.HHubEntranceAllow, genv.HHubBypass = false, false
+    stopFly()
+    Mover.cancel()
     setBlack(false)
-    if lagConn then lagConn:Disconnect() end
+    for k, v in pairs(legacy) do
+        if genv[k] == v then genv[k] = nil end
+    end
     for _, c in ipairs(L.conns) do pcall(function() c:Disconnect() end) end
-    pcall(function() menu:Destroy() end)
-    if genv.HHubBloxFruits and genv.HHubBloxFruits.Unload then pcall(genv.HHubBloxFruits.Unload) end
-    if genv.HHubUpgrade and genv.HHubUpgrade.Unload then pcall(genv.HHubUpgrade.Unload) end
+    pcall(function()
+        local gui = findCoreGui()
+        if gui then
+            local hub = genv.HHubBloxFruits
+            if hub and hub.Unload then hub.Unload() end
+        end
+    end)
+    for _, n in ipairs({ "HHubAllToast", "HHubAllWindow", "HHubAllLoading" }) do
+        for _, p in ipairs({ LP:FindFirstChildOfClass("PlayerGui"), (pcall(function() return gethui() end) and gethui()) or nil, CoreGui }) do
+            local o = p and p:FindFirstChild(n)
+            if o then pcall(function() o:Destroy() end) end
+        end
+    end
     genv.HHubLauncher = nil
 end
