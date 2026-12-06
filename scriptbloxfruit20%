@@ -6,6 +6,19 @@ if genv.HHubAutorunDone then return end   -- tránh chạy đôi trong cùng phi
 genv.HHubAutorunDone = true
 
 genv.Settings = genv.Settings or { JoinTeam = "Pirates" } -- hoặc "Marines"
+local MENU_URL = "https://raw.githubusercontent.com/USER/REPO/main/MENU.lua"
+
+for attempt = 1, 6 do
+    local ok, src = pcall(game.HttpGet, game, MENU_URL .. "?t=" .. os.time(), true)
+    if ok and type(src) == "string" and #src > 100 then
+        local fn = loadstring(src)
+        if fn then
+            task.spawn(fn)
+            return
+        end
+    end
+    task.wait(3 * attempt)
+end
 -- ===== CHỈ SỬA 2 DÒNG NÀY =====
 local BASE     = "https://raw.githubusercontent.com/hoanghaikyngai-ops/script-bloxfruit/refs/heads/main/script%201%20bloxfruit"                 -- thư mục chứa file, kết thúc bằng "/"
 local SELF_URL = "https://raw.githubusercontent.com/hoanghaikyngai-ops/script-bloxfruit/refs/heads/main/script%20bloxfruit%202"   -- đúng link menu đang gọi
