@@ -1,5 +1,5 @@
 --[[
-H-HUB · BRING DIAGNOSTIC BUILD v7.2.7 (nền Two-Target Batch v7.2.5)
+H-HUB · AUTO RECOVER BUILD v7.2.10 (nền Two-Target Batch v7.2.5)
 Base: Script 2 (H-HUB Game Companion) — giữ nguyên UI và luồng tính năng chính.
 Script 1: chỉ dùng làm tài liệu tham khảo; không nối nguyên khối core/UI cũ vào cuối file.
 AI: ADVISOR ONLY — AI chỉ phân tích và đề xuất; người chơi tự bấm nút để thao tác.
@@ -7,7 +7,7 @@ Cleanup: loại bỏ khối Script 1 legacy bị nối trùng sau khi Script 2 �
 ]]
 
 --[[
-    H-HUB // GAME COMPANION v7.2.7 - TWO TARGET BATCH + BRING DIAGNOSTIC + AI ADVISOR ONLY
+    H-HUB // GAME COMPANION v7.2.10 - TWO TARGET BATCH + AUTO RECOVER HIT + AI ADVISOR ONLY
     - Giao diện: nền đen trong suốt, viền neon xanh nước biển nhấp nháy + đổi màu
     - Bring Mob: Kéo mượt bằng micro-step, tạm nhả, settled
     - Auto Sea theo chuỗi nhiệm vụ (Sea 2: Military Detective + Ice Admiral; Sea 3: rip_indra)
@@ -19,6 +19,9 @@ Cleanup: loại bỏ khối Script 1 legacy bị nối trùng sau khi Script 2 �
     - v7.2.4: throttle hiệu ứng UI, giảm quét va chạm, thêm Low Effects và Fix Màn Hình Đen.
     - v7.2.5: MultiHit xử lý theo cặp 2 mục tiêu; chờ cả cặp hoàn tất mới chọn cặp mới.
     - v7.2.7: Bring Mob giữ nguyên cơ chế v7.2.5; chỉ thêm xin quyền mô phỏng và đếm quái chưa sở hữu để chẩn đoán (không chặn kéo quái).
+    - v7.2.8: Tự phục hồi đánh: quái trong 30 stud không mất máu 3 giây thì ngắt gửi đòn rồi bật lại. Nhãn Music hiện lý do Bring Mob.
+    - v7.2.9: Tự phục hồi đánh giữ nguyên key đã học (học 1 lần) và giữ nguyên độ cao farm; chỉ ngắt gửi đòn, quét lại RegisterAttack/RegisterHit rồi bật lại.
+    - v7.2.10: Tự phục hồi đánh chỉ ngắt gửi đòn ~0,4 giây rồi bật lại; không đụng tới remote, key, Bring Mob hay độ cao farm.
     - AI chỉ tư vấn; các chuỗi có nút riêng vẫn cần người dùng chủ động bấm để chạy.
 ]]
 
@@ -114,6 +117,7 @@ local Config = {
     NoDamageTimeout = 8,
     HitFormat = "Tự động",
     MultiHit = true,
+    AutoRecoverHit = true,
 
     AutoSkill = false,
     SkillDelay = 1.5,
@@ -150,7 +154,7 @@ local Config = {
 local SAVEABLE = {
     "AutoQuest", "BringMob", "BringHitbox", "BringMode", "HitboxSize", "AutoEquip", "AutoHaki", "AutoKen", "AutoStats", "LowEffects", "FixBlackScreen",
     "MobHighlight", "ScanRadius", "Weapon", "StatName", "StatAmount", "FarmMode", "TargetLevel", "AutoSea", "AutoHop",
-    "HopAfter", "MultiHit", "AttackMode", "AutoSwitch", "NoDamageTimeout", "HitFormat", "FarmHeightLate",
+    "HopAfter", "MultiHit", "AutoRecoverHit", "AttackMode", "AutoSwitch", "NoDamageTimeout", "HitFormat", "FarmHeightLate",
     "HitRange", "BringRadius", "SafeHP", "TweenSpeed", "Delay", "PumpkinSpeed", "PumpkinAttack",
     "AutoSkill", "SkillDelay", "SkillZ", "SkillX", "SkillC", "SkillV", "SkillF",
     "AutoChest", "AutoFruit", "SkipFruit1", "AutoStore", "FruitESP", "FullBright", "AutoRejoin",
@@ -2056,6 +2060,7 @@ local function shouldScreenClick()
 end
 
 local function attackMobs()
+    if State.AttackPaused then return end -- v7.2.8: đang tắt gửi đòn để phục hồi
     local mode = Config.AttackMode
     if shouldScreenClick() then
         clickOnce()
@@ -3406,6 +3411,115 @@ task.spawn(function()
     end
 end)
 
+-- v7.2.8: TỰ PHỤC HỒI ĐÁNH
+-- Nếu có quái trong 30 stud mà không con nào mất máu suốt 3 giây trong khi đang farm,
+-- script chỉ ngắt gửi đòn một lúc rồi bật gửi đòn lại.
+-- Remote, key đã học, Bring Mob và độ cao farm đều được giữ nguyên.
+do
+    local RECOVER_RANGE = 30
+    local RECOVER_TIMEOUT = 3
+    local watch = {
+        hp = {},
+        nearSince = nil,
+        lastDamage = os.clock(),
+        lastRecover = 0,
+        lastNotice = 0,
+        busy = false,
+    }
+
+    local function recoverAttack()
+        State.AttackPaused = true          -- TẮT gửi đòn
+        State.RecoverCount = (State.RecoverCount or 0) + 1
+        State.Status = "Không có sát thương 3s - ngắt rồi bật lại gửi đòn (lần " .. State.RecoverCount .. ")"
+        task.wait(0.4)                     -- giữ tắt ngắn rồi bật lại
+
+        State.AttackPaused = false         -- BẬT lại gửi đòn
+        State.LastDamageAt = os.clock()
+    end
+
+    task.spawn(function()
+        while State.Running do
+            task.wait(0.2)
+            pcall(function()
+                local now = os.clock()
+                local root = getRoot(getCharacter())
+                local hum = getHumanoid()
+                local folder = Workspace:FindFirstChild("Enemies")
+
+                local active = Config.AutoRecoverHit
+                    and Config.AutoFarm
+                    and not Config.AutoPumpkin
+                    and not State.Busy
+                    and not State.Fleeing
+                    and not watch.busy
+                    and not State.AttackPaused
+                    and now - State.LastEngageAt < 1.5
+                    and root and hum and hum.Health > 0 and folder
+
+                if not active then
+                    watch.hp = {}
+                    watch.nearSince = nil
+                    return
+                end
+
+                local current, anyNear = {}, false
+                for _, mob in ipairs(folder:GetChildren()) do
+                    local mobHum = mob:FindFirstChildOfClass("Humanoid")
+                    local mobRoot = mob:FindFirstChild("HumanoidRootPart")
+                    if mobHum and mobRoot and mobHum.Health > 0
+                        and (mobRoot.Position - root.Position).Magnitude <= RECOVER_RANGE then
+                        anyNear = true
+                        current[mob] = mobHum.Health
+                        local previous = watch.hp[mob]
+                        if previous and mobHum.Health < previous - 0.01 then
+                            watch.lastDamage = now
+                        end
+                    end
+                end
+
+                -- Quái từng trong tầm mà chết/biến mất cũng tính là đã nhận sát thương.
+                for mob in pairs(watch.hp) do
+                    if current[mob] == nil then
+                        local mobHum = mob.Parent and mob:FindFirstChildOfClass("Humanoid")
+                        if not mob.Parent or not mobHum or mobHum.Health <= 0 then
+                            watch.lastDamage = now
+                        end
+                    end
+                end
+                watch.hp = current
+
+                if not anyNear then
+                    watch.nearSince = nil
+                    return
+                end
+                if not watch.nearSince then
+                    watch.nearSince = now
+                    watch.lastDamage = now -- bắt đầu đếm 3 giây từ lúc có quái trong tầm
+                    return
+                end
+
+                if now - watch.lastDamage >= RECOVER_TIMEOUT
+                    and now - watch.lastRecover >= RECOVER_TIMEOUT then
+                    watch.busy = true
+                    watch.lastRecover = now
+                    if now - watch.lastNotice > 15 then
+                        watch.lastNotice = now
+                        notify("PHỤC HỒI ĐÁNH", "Quái trong 30 stud không mất máu 3s - ngắt rồi bật lại gửi đòn")
+                    end
+                    task.spawn(function()
+                        pcall(recoverAttack)
+                        State.AttackPaused = false
+                        watch.hp = {}
+                        watch.nearSince = nil
+                        watch.lastDamage = os.clock()
+                        watch.busy = false
+                    end)
+                end
+            end)
+        end
+    end)
+end
+
 task.spawn(function()
     while State.Running do
         task.wait(1)
@@ -4251,7 +4365,7 @@ task.spawn(function()
             local bd = State.BringDiagnostics or {}
             if info then
                 Music.Labels.Npc.Text = string.format("%s (%d) | Kéo: %d | Chưa sở hữu: %s", info.name, info.count, bd.moving or 0, isnetworkowner and tostring(bd.unowned or 0) or "?")
-                Music.Labels.Distance.Text = string.format("%d stud", math.floor(info.d))
+                Music.Labels.Distance.Text = string.format("%d stud | Bring: %s", math.floor(info.d), Bring.active and "chạy" or tostring(Bring.why))
             else
                 Music.Labels.Npc.Text = "Chưa có quái"
                 Music.Labels.Distance.Text = "--"
@@ -5510,6 +5624,7 @@ local FeatureDefs = {
 	{ "AutoPumpkin", "toggle", "Auto Bí Ngô", { "auto bi ngo", "bi ngo", "pumpkin", "thu bi ngo" } },
 	{ "AutoRejoin", "toggle", "Auto Rejoin", { "auto rejoin", "tu vao lai", "tu rejoin" } },
 	{ "MultiHit", "toggle", "Multi-Hit", { "multi hit", "multihit", "danh nhieu muc tieu", "danh dien rong", "aoe" } },
+	{ "AutoRecoverHit", "toggle", "Tự Phục Hồi Đánh (3s)", { "tu phuc hoi danh", "phuc hoi danh", "auto recover", "watchdog danh" } },
 	{ "AutoEquip", "toggle", "Auto Equip", { "auto equip", "tu cam vu khi", "cam vu khi", "equip" } },
 	{ "TeleSmart", "toggle", "Tele Thông Minh", { "tele thong minh", "tele", "dich chuyen", "teleport", "tele dao", "bay nhanh giua dao", "tele khi doi dao" } },
 	{ "TeleRespawn", "toggle", "Tele: Chết Hồi Sinh", { "tele chet hoi sinh", "chet hoi sinh", "hoi sinh tele", "tu chet de tele" } },
@@ -5567,7 +5682,7 @@ local pMusic = newMainTab("Music", "♪")
 
 local tabFor = {
     AutoFarm=pFarm, AutoQuest=pFarm, AutoPumpkin=pFarm, AutoElite=pFarm, AutoBossList=pFarm,
-    BringMob=pCombat, AutoHaki=pCombat, AutoKen=pCombat, AutoSkill=pCombat, MultiHit=pCombat,
+    BringMob=pCombat, AutoHaki=pCombat, AutoKen=pCombat, AutoSkill=pCombat, MultiHit=pCombat, AutoRecoverHit=pCombat,
     AutoStats=pUtility, AutoChest=pUtility, AutoFruit=pUtility, AutoStore=pUtility, AutoEquip=pUtility,
     AutoSea=pTele, AutoHop=pTele, TeleSmart=pTele, TeleRespawn=pTele, TeleEntrance=pTele,
     TeleAutoSpawn=pTele, TeleOnQuestChange=pTele,
