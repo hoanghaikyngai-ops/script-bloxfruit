@@ -3431,7 +3431,7 @@ do
         State.AttackPaused = true          -- TẮT gửi đòn
         State.RecoverCount = (State.RecoverCount or 0) + 1
         State.Status = "Không có sát thương 3s - ngắt rồi bật lại gửi đòn (lần " .. State.RecoverCount .. ")"
-        task.wait(0.4)                     -- giữ tắt ngắn rồi bật lại
+        task.wait(0.2)                     -- giữ tắt ngắn rồi bật lại
 
         State.AttackPaused = false         -- BẬT lại gửi đòn
         State.LastDamageAt = os.clock()
