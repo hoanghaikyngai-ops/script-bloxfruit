@@ -1,5 +1,5 @@
 --[[
-H-HUB · TWO-TARGET BATCH BUILD v7.2.5
+H-HUB · BRING OWNER FIX BUILD v7.2.6 (gồm Two-Target Batch v7.2.5)
 Base: Script 2 (H-HUB Game Companion) — giữ nguyên UI và luồng tính năng chính.
 Script 1: chỉ dùng làm tài liệu tham khảo; không nối nguyên khối core/UI cũ vào cuối file.
 AI: ADVISOR ONLY — AI chỉ phân tích và đề xuất; người chơi tự bấm nút để thao tác.
@@ -7,7 +7,7 @@ Cleanup: loại bỏ khối Script 1 legacy bị nối trùng sau khi Script 2 �
 ]]
 
 --[[
-    H-HUB // GAME COMPANION v7.2.5 - TWO TARGET BATCH + AI ADVISOR ONLY
+    H-HUB // GAME COMPANION v7.2.6 - TWO TARGET BATCH + BRING OWNER FIX + AI ADVISOR ONLY
     - Giao diện: nền đen trong suốt, viền neon xanh nước biển nhấp nháy + đổi màu
     - Bring Mob: Kéo mượt bằng micro-step, tạm nhả, settled
     - Auto Sea theo chuỗi nhiệm vụ (Sea 2: Military Detective + Ice Admiral; Sea 3: rip_indra)
@@ -18,6 +18,7 @@ Cleanup: loại bỏ khối Script 1 legacy bị nối trùng sau khi Script 2 �
     - v7.0: export quest registry đúng scope; AI planner xác thực kết quả, dừng khi bước lỗi/thiếu mục tiêu; dock AI/Music đồng bộ toggle.
     - v7.2.4: throttle hiệu ứng UI, giảm quét va chạm, thêm Low Effects và Fix Màn Hình Đen.
     - v7.2.5: MultiHit xử lý theo cặp 2 mục tiêu; chờ cả cặp hoàn tất mới chọn cặp mới.
+    - v7.2.6: Bring Mob chỉ kéo quái do máy bạn sở hữu vật lý (network owner) để server và người chơi khác cũng thấy quái bị kéo; giữ quái đứng yên tại điểm gom.
     - AI chỉ tư vấn; các chuỗi có nút riêng vẫn cần người dùng chủ động bấm để chạy.
 ]]
 
@@ -1967,7 +1968,6 @@ end)
 
 ------------------------------------------------------------------
 -- HÀM ĐÁNH & GỌI REMOTE EVENT
--- v7.2.5: MultiHit chỉ gom tối đa 2 mục tiêu theo từng lượt cố định.
 ------------------------------------------------------------------
 local AttackModes = { "Click + Activate", "Click", "Activate", "Gửi thẳng key", "Hàm game (GC)" }
 
@@ -2481,6 +2481,8 @@ local Bring = {
     lastScan = 0,
     lastCandidateCount = 0,
     lastAnchoredCount = 0,
+    lastUnownedCount = 0,
+    lastClaim = 0,
 
     active = false,
     why = "chưa chạy",
@@ -2492,7 +2494,42 @@ local Bring = {
     settleRadius = 3.5,
     spacing = 2.5,
     maxTargets = 100,
+
+    -- v7.2.6
+    ownRange = 250,     -- xấp xỉ khi executor không có isnetworkowner
+    holdRefresh = 0.4,  -- giữ quái đứng yên, không trả lại cho AI của game
 }
+
+-- Server chỉ nhận vị trí mới của một part nếu máy bạn là network owner của nó.
+-- Part do server sở hữu mà bị đổi CFrame ở client thì chỉ đổi trên màn hình bạn;
+-- server và người chơi khác vẫn thấy quái ở vị trí cũ (và đòn đánh của bạn bị
+-- server kiểm tra theo vị trí cũ đó).
+function Bring.claim()
+    local now = os.clock()
+    if now - Bring.lastClaim < 1 then return end
+    Bring.lastClaim = now
+    if setsimulationradius then
+        pcall(setsimulationradius, math.huge, math.huge)
+    end
+    if sethiddenproperty then
+        pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", math.huge)
+        pcall(sethiddenproperty, LocalPlayer, "MaximumSimulationRadius", math.huge)
+    end
+end
+
+function Bring.canControl(part, playerRoot)
+    if isnetworkowner then
+        local ok, owned = pcall(isnetworkowner, part)
+        if ok then
+            return owned == true
+        end
+    end
+    -- Executor không có isnetworkowner: dùng khoảng cách tới nhân vật làm xấp xỉ.
+    if playerRoot then
+        return (part.Position - playerRoot.Position).Magnitude <= Bring.ownRange
+    end
+    return true
+end
 
 local function restoreBringRecord(record)
     if not record then return end
@@ -2544,6 +2581,7 @@ function resetBring()
     Bring.lastScan = 0
     Bring.lastCandidateCount = 0
     Bring.lastAnchoredCount = 0
+    Bring.lastUnownedCount = 0
     Bring.active = false
 
     State.BroughtCount = 0
@@ -2552,7 +2590,8 @@ function resetBring()
         moving = 0,
         stalled = 0,
         anchored = 0,
-        settled = 0
+        settled = 0,
+        unowned = 0
     }
 end
 
@@ -2573,6 +2612,7 @@ local function captureBringRecord(mob, hum, part, targetPos, now)
 
         phase = "pulling",
         targetPos = targetPos,
+        heldAt = 0,
 
         originalWalkSpeed = hum.WalkSpeed,
         originalJumpPower = hum.JumpPower,
@@ -2590,6 +2630,8 @@ end
 local function applyBringHold(record)
     local hum = record.hum
     local part = record.part
+
+    record.heldAt = os.clock()
 
     pcall(function()
         hum.WalkSpeed = 0
@@ -2659,13 +2701,15 @@ local function bringStep(dt)
     end
 
     Bring.active = true
+    Bring.claim()
 
     local diag = {
         candidates = Bring.lastCandidateCount,
         moving = 0,
         stalled = 0,
         anchored = Bring.lastAnchoredCount,
-        settled = 0
+        settled = 0,
+        unowned = Bring.lastUnownedCount
     }
 
     local maxRadius = math.clamp(
@@ -2691,6 +2735,8 @@ local function bringStep(dt)
         local index = 0
         local candidateCount = 0
         local anchoredCount = 0
+        local unownedCount = 0
+        local playerRoot = getRoot(getCharacter())
 
         for _, mob in ipairs(folder:GetChildren()) do
             if candidateCount >= Bring.maxTargets then
@@ -2711,11 +2757,18 @@ local function bringStep(dt)
 
                     if distance <= maxRadius then
                         candidateCount += 1
-                        seen[mob] = true
 
                         if part.Anchored then
+                            seen[mob] = true
                             anchoredCount += 1
+
+                        elseif not Bring.canControl(part, playerRoot) then
+                            -- Không sở hữu vật lý: kéo cũng chỉ đổi ở máy bạn.
+                            -- Không đưa vào seen để record cũ (nếu có) được khôi phục.
+                            unownedCount += 1
+
                         else
+                            seen[mob] = true
                             index += 1
 
                             -- Xếp NPC thành vòng xoắn, hạn chế chồng vị trí
@@ -2756,11 +2809,8 @@ local function bringStep(dt)
                             else
                                 record.targetPos = targetPos
 
-                                if record.phase == "settled"
-                                    and distance > Bring.settleRadius + 3 then
-
-                                    record.phase = "pulling"
-                                    record.lastProgressAt = now
+                                -- Giữ quái đứng yên liên tục, không trả lại AI của game.
+                                if now - (record.heldAt or 0) >= Bring.holdRefresh then
                                     applyBringHold(record)
                                 end
                             end
@@ -2772,8 +2822,9 @@ local function bringStep(dt)
 
         Bring.lastCandidateCount = candidateCount
         Bring.lastAnchoredCount = anchoredCount
+        Bring.lastUnownedCount = unownedCount
 
-        -- Khôi phục NPC đã rời khỏi phạm vi
+        -- Khôi phục NPC đã rời phạm vi hoặc không còn do máy bạn sở hữu
         for mob, record in pairs(Bring.records) do
             if not seen[mob] then
                 restoreBringRecord(record)
@@ -2804,30 +2855,21 @@ local function bringStep(dt)
             Bring.records[mob] = nil
 
         else
-            local distance = (
-                part.Position - record.targetPos
-            ).Magnitude
+            local delta = record.targetPos - part.Position
+            local length = delta.Magnitude
 
-            if distance <= Bring.settleRadius then
-                if record.phase ~= "settled" then
-                    record.phase = "settled"
-                    restoreBringRecord(record)
-                end
-
+            if length <= Bring.settleRadius then
+                record.phase = "settled"
                 diag.settled += 1
-
-            elseif record.phase == "settled" then
-                record.phase = "pulling"
-                applyBringHold(record)
-
             else
+                record.phase = "pulling"
                 diag.moving += 1
+            end
 
-                local delta = record.targetPos - part.Position
-                local length = delta.Magnitude
-
-                if length > 0.01 then
-                    -- Tốc độ dựa trên thời gian thực, không dùng pause
+            pcall(function()
+                if length > 0.05 then
+                    -- Tốc độ dựa trên thời gian thực; luôn tiến về đúng điểm đích
+                    -- và đứng yên tại đó (không nhả quái khi đã tới nơi).
                     local stepLength = math.min(
                         Bring.speed * dt,
                         Bring.maxStep,
@@ -2837,21 +2879,17 @@ local function bringStep(dt)
                     local nextPosition =
                         part.Position + delta.Unit * stepLength
 
-                    pcall(function()
-                        part.CFrame =
-                            CFrame.new(nextPosition)
-                            * (part.CFrame - part.Position)
-
-                        part.AssemblyLinearVelocity = Vector3.zero
-                        part.AssemblyAngularVelocity = Vector3.zero
-                    end)
-
-                    record.lastDistance = length
-                    record.lastProgressAt = now
-                else
-                    diag.stalled += 1
+                    part.CFrame =
+                        CFrame.new(nextPosition)
+                        * (part.CFrame - part.Position)
                 end
-            end
+
+                part.AssemblyLinearVelocity = Vector3.zero
+                part.AssemblyAngularVelocity = Vector3.zero
+            end)
+
+            record.lastDistance = length
+            record.lastProgressAt = now
 
             table.insert(activeList, {
                 hum,
@@ -2869,12 +2907,13 @@ local function bringStep(dt)
 
     diag.candidates = Bring.lastCandidateCount
     diag.anchored = Bring.lastAnchoredCount
+    diag.unowned = Bring.lastUnownedCount
 
     State.BroughtCount = #activeList
     State.BringDiagnostics = diag
 
     Bring.why =
-        "Bring Mob V6 (smooth / high speed / wide scan)"
+        "Bring Mob v7.2.6 (giữ quái, chỉ kéo quái do máy bạn sở hữu)"
 end
 
 connect(RunService.Heartbeat, function(dt)
@@ -4216,7 +4255,7 @@ task.spawn(function()
             local info = bringMobInfo(quest, root)
             local bd = State.BringDiagnostics or {}
             if info then
-                Music.Labels.Npc.Text = string.format("%s (%d) | Kéo: %d", info.name, info.count, bd.moving or 0)
+                Music.Labels.Npc.Text = string.format("%s (%d) | Giữ: %d | Chưa sở hữu: %d", info.name, info.count, State.BroughtCount or 0, bd.unowned or 0)
                 Music.Labels.Distance.Text = string.format("%d stud", math.floor(info.d))
             else
                 Music.Labels.Npc.Text = "Chưa có quái"
