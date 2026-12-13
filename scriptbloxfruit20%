@@ -1,5 +1,5 @@
 --[[
-H-HUB · AUTO RECOVER BUILD v7.2.10 (nền Two-Target Batch v7.2.5)
+H-HUB · SEA PATROL + EVENT AVOID v7.2.13 (nền Two-Target Batch v7.2.5)
 Base: Script 2 (H-HUB Game Companion) — giữ nguyên UI và luồng tính năng chính.
 Script 1: chỉ dùng làm tài liệu tham khảo; không nối nguyên khối core/UI cũ vào cuối file.
 AI: ADVISOR ONLY — AI chỉ phân tích và đề xuất; người chơi tự bấm nút để thao tác.
@@ -149,6 +149,14 @@ local Config = {
     AutoBossList = false,     -- săn boss trong danh sách
     BossPick = "Tất cả",
     TeleSafeY = 350,          -- độ cao bay khi băng qua biển
+
+    -- Sea patrol settings (được lưu cùng cấu hình chính)
+    SeaModeSeaBeast = false, SeaModeTerrorshark = false, SeaModePiranha = false,
+    SeaModeLeviathanIsland = false, SeaModeLeviathan = false, SeaModeLeviathanSummon = false,
+    SeaModeVolcano = false, SeaModeGhostShip = false, SeaModePirateShip = false,
+    SeaPatrolUnlimited = true, SeaPatrolSpeed = 120,
+    SeaRegion1 = true, SeaRegion2 = true, SeaRegion3 = true,
+    SeaRegion4 = true, SeaRegion5 = true, SeaRegion6 = true,
 }
 
 local SAVEABLE = {
@@ -160,6 +168,9 @@ local SAVEABLE = {
     "AutoChest", "AutoFruit", "SkipFruit1", "AutoStore", "FruitESP", "FullBright", "AutoRejoin",
     "TeleSmart", "TeleThreshold", "TeleRespawn", "TeleEntrance", "TeleAutoSpawn",
     "TeleOnQuestChange", "BossPick", "TeleSafeY",
+    "SeaModeSeaBeast", "SeaModeTerrorshark", "SeaModePiranha", "SeaModeLeviathanIsland",
+    "SeaModeLeviathan", "SeaModeLeviathanSummon", "SeaModeVolcano", "SeaModeGhostShip", "SeaModePirateShip",
+    "SeaPatrolUnlimited", "SeaPatrolSpeed", "SeaRegion1", "SeaRegion2", "SeaRegion3", "SeaRegion4", "SeaRegion5", "SeaRegion6",
 }
 
 local CONFIG_PATH = "HHub/BloxFruits_v57_" .. LocalPlayer.Name:lower():gsub("[^%w_%-]", "_") .. ".json"
@@ -6558,25 +6569,123 @@ local function jumpOutOfBoat()
     end
 end
 
+-- SEA EVENT CONFIG: một nguồn trạng thái duy nhất, đồng bộ với file cấu hình.
+local SeaHuntModes = {
+    SeaBeast = Config.SeaModeSeaBeast == true,
+    Terrorshark = Config.SeaModeTerrorshark == true,
+    Piranha = Config.SeaModePiranha == true,
+    LeviathanIsland = Config.SeaModeLeviathanIsland == true,
+    Leviathan = Config.SeaModeLeviathan == true,
+    LeviathanSummon = Config.SeaModeLeviathanSummon == true,
+    Volcano = Config.SeaModeVolcano == true,
+    GhostShip = Config.SeaModeGhostShip == true,
+    PirateShip = Config.SeaModePirateShip == true,
+}
+local SeaPatrolConfig = {
+    Unlimited = Config.SeaPatrolUnlimited ~= false,
+    Regions = {
+        [1] = Config.SeaRegion1 ~= false, [2] = Config.SeaRegion2 ~= false,
+        [3] = Config.SeaRegion3 ~= false, [4] = Config.SeaRegion4 ~= false,
+        [5] = Config.SeaRegion5 ~= false, [6] = Config.SeaRegion6 ~= false,
+    },
+    Speed = math.clamp(tonumber(Config.SeaPatrolSpeed) or 120, 20, 500),
+    AvoidHeight = 110, AvoidRadius = 450, ClearRadius = 650,
+}
+local SeaModeConfigKeys = {
+    SeaBeast = "SeaModeSeaBeast", Terrorshark = "SeaModeTerrorshark", Piranha = "SeaModePiranha",
+    LeviathanIsland = "SeaModeLeviathanIsland", Leviathan = "SeaModeLeviathan",
+    LeviathanSummon = "SeaModeLeviathanSummon", Volcano = "SeaModeVolcano",
+    GhostShip = "SeaModeGhostShip", PirateShip = "SeaModePirateShip",
+}
+if not SeaHuntModes.Leviathan then SeaHuntModes.LeviathanSummon = false end
+local function saveSeaSettings()
+    if not SeaHuntModes.Leviathan then SeaHuntModes.LeviathanSummon = false end
+    for mode, key in pairs(SeaModeConfigKeys) do Config[key] = SeaHuntModes[mode] == true end
+    Config.SeaPatrolUnlimited = SeaPatrolConfig.Unlimited == true
+    Config.SeaPatrolSpeed = SeaPatrolConfig.Speed
+    for i = 1, 6 do Config["SeaRegion" .. tostring(i)] = SeaPatrolConfig.Regions[i] == true end
+    saveSoon()
+end
+local function setSeaMode(mode, enabled)
+    if SeaModeConfigKeys[mode] then
+        SeaHuntModes[mode] = enabled == true
+        if mode == "Leviathan" and not SeaHuntModes.Leviathan then
+            SeaHuntModes.LeviathanSummon = false
+        end
+        if mode == "LeviathanSummon" and not SeaHuntModes.Leviathan then
+            SeaHuntModes.LeviathanSummon = false
+        end
+        saveSeaSettings()
+    end
+end
+local function classifySeaEvent(name)
+    local n = tostring(name or ""):lower():gsub("[%s_%-]", "")
+    if n:find("seabeast", 1, true) then return "SeaBeast" end
+    if n:find("terrorshark", 1, true) then return "Terrorshark" end
+    if n:find("piranha", 1, true) then return "Piranha" end
+    if n:find("leviathanisland", 1, true) or n:find("frozendimension", 1, true) then return "LeviathanIsland" end
+    if n:find("leviathan", 1, true) then return "Leviathan" end
+    if n:find("volcano", 1, true) or n:find("prehistoric", 1, true) then return "Volcano" end
+    if n:find("ghostship", 1, true) then return "GhostShip" end
+    if n:find("pirateship", 1, true) or n:find("brigade", 1, true) then return "PirateShip" end
+    return nil
+end
+local function seaEventEnabled(kind)
+    return kind ~= nil and SeaHuntModes[kind] == true
+end
+local function findNearbyUnselectedSeaEvent(position, radius)
+    local nearest, nearestD
+    for _, folderName in ipairs({"SeaBeasts", "Enemies", "Map"}) do
+        local folder = Workspace:FindFirstChild(folderName)
+        if folder then
+            for _, obj in ipairs(folder:GetDescendants()) do
+                if obj:IsA("Model") then
+                    local kind = classifySeaEvent(obj.Name)
+                    if kind and not seaEventEnabled(kind) then
+                        local part = obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+                        if part then
+                            local d = (part.Position - position).Magnitude
+                            if d <= radius and (not nearestD or d < nearestD) then
+                                nearest, nearestD = {model=obj, part=part, kind=kind}, d
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nearest, nearestD
+end
+
 function Actions.hunt_sea(a)
     local originalWeapon = Config.Weapon
 	local deadline = os.clock() + (tonumber(a.seconds) or 180)
-	local keys = { "seabeast", "sea beast", "terrorshark", "piranha", "leviathan", "shark", "ghost ship", "kraken", "brigade" }
 	local hunted, lastTarget = 0, nil
     local boatInfo = findPlayerBoat()
     local boatRoot = boatInfo and boatInfo.root
     local boatCruiseY = boatRoot and (boatRoot.Position.Y + 9) or nil
-    local boatDirection = boatRoot and Vector3.new(boatRoot.CFrame.LookVector.X, 0, boatRoot.CFrame.LookVector.Z).Unit or Vector3.new(1, 0, 0)
-    local zone = 1
+    local savedCruiseY = boatCruiseY
+    local avoidingEvent = false
+    local lastAvoidScan = 0
+    local cachedUnselectedEvent = nil
+    local initialLook = boatRoot and Vector3.new(boatRoot.CFrame.LookVector.X, 0, boatRoot.CFrame.LookVector.Z) or Vector3.new(1, 0, 0)
+    local boatDirection = initialLook.Magnitude > 0.01 and initialLook.Unit or Vector3.new(1, 0, 0)
+    local function nextSelectedZone(current)
+        local selected = {}
+        for i = 1, 6 do if SeaPatrolConfig.Regions[i] then selected[#selected + 1] = i end end
+        if #selected == 0 then return nil end
+        for i, value in ipairs(selected) do if value == current then return selected[i % #selected + 1] end end
+        return selected[1]
+    end
+    local zone = nextSelectedZone(0) or 1
     local zoneHoldUntil = 0
     local zoneStartedAt = os.clock()
     local lastZoneCheck = 0
     jumpOutOfBoat() -- thoat trang thai lai thuyen truoc khi nhan vat bay danh muc tieu
     local function isWanted(n)
-		n = n:lower()
-		for _, k in ipairs(keys) do if n:find(k, 1, true) then return true end end
-		return false
-	end
+        local kind = classifySeaEvent(n)
+        return seaEventEnabled(kind) and kind ~= "LeviathanIsland" and kind ~= "Volcano"
+    end
 	while Agent.Running and State.Running and os.clock() < deadline do
 		local root = getRoot(getCharacter())
 		if not root then
@@ -6584,7 +6693,29 @@ function Actions.hunt_sea(a)
 			continue
 		end
         if boatRoot and boatRoot.Parent and not lastTarget then
-            setBoatThrust(boatRoot, boatDirection, 115, boatCruiseY)
+            if os.clock() - lastAvoidScan >= 0.8 then
+                lastAvoidScan = os.clock()
+                cachedUnselectedEvent = findNearbyUnselectedSeaEvent(boatRoot.Position, SeaPatrolConfig.AvoidRadius)
+            end
+            local unselectedEvent = cachedUnselectedEvent
+            if unselectedEvent then
+                if not avoidingEvent then
+                    savedCruiseY = boatCruiseY or (boatRoot.Position.Y + 9)
+                    avoidingEvent = true
+                    setStatus("Né sự kiện chưa chọn: " .. tostring(unselectedEvent.kind) .. " · nâng thuyền để vượt qua")
+                end
+                boatCruiseY = savedCruiseY + SeaPatrolConfig.AvoidHeight
+            elseif avoidingEvent then
+                local clearEvent = findNearbyUnselectedSeaEvent(boatRoot.Position, SeaPatrolConfig.ClearRadius)
+                if not clearEvent then
+                    avoidingEvent = false
+                    cachedUnselectedEvent = nil
+                    boatCruiseY = savedCruiseY
+                    setStatus("Đã vượt vùng sự kiện · hạ về độ cao hành trình và tiếp tục tuần tra")
+                end
+            end
+            local selectedSpeed = math.clamp(tonumber(SeaPatrolConfig.Speed) or 120, 20, 500)
+            setBoatThrust(boatRoot, boatDirection, selectedSpeed, boatCruiseY)
             if os.clock() - lastZoneCheck >= 3 then
                 lastZoneCheck = os.clock()
                 local observed = readSeaDangerLevel()
@@ -6593,7 +6724,10 @@ function Actions.hunt_sea(a)
                         zoneHoldUntil = os.clock() + 28
                         setStatus(string.format("Sea 3: đã vào Danger %d, rà soát vùng này...", observed))
                     elseif os.clock() >= zoneHoldUntil then
-                        zone = (zone >= 6) and 1 or (zone + 1)
+                        local nextZone = nextSelectedZone(zone)
+                        if not nextZone then setStatus("Chưa chọn vùng biển nào trong 1–6"); task.wait(1); continue end
+                        if not SeaPatrolConfig.Unlimited and nextZone <= zone then break end
+                        zone = nextZone
                         local angle = math.rad(55)
                         boatDirection = Vector3.new(
                             boatDirection.X * math.cos(angle) - boatDirection.Z * math.sin(angle),
@@ -6607,7 +6741,10 @@ function Actions.hunt_sea(a)
                 elseif not observed and zoneHoldUntil == 0 then
                     setStatus(string.format("Sea 3: đang đẩy thuyền qua cung biển %d (HUD không cung cấp cấp Danger, dùng thời gian dự phòng)...", zone))
                     if os.clock() - zoneStartedAt >= 32 then
-                        zone = (zone >= 6) and 1 or (zone + 1)
+                        local nextZone = nextSelectedZone(zone)
+                        if not nextZone then setStatus("Chưa chọn vùng biển nào trong 1–6"); task.wait(1); continue end
+                        if not SeaPatrolConfig.Unlimited and nextZone <= zone then break end
+                        zone = nextZone
                         local angle = math.rad(55)
                         boatDirection = Vector3.new(
                             boatDirection.X * math.cos(angle) - boatDirection.Z * math.sin(angle),
@@ -6621,11 +6758,13 @@ function Actions.hunt_sea(a)
             end
         end
 		local best, bestD
-		for _, folderName in ipairs({ "SeaBeasts", "Enemies" }) do
+        local scannedModels = {}
+		for _, folderName in ipairs({ "SeaBeasts", "Enemies", "Map" }) do
 			local folder = Workspace:FindFirstChild(folderName)
 			if folder then
-				for _, m in ipairs(folder:GetChildren()) do
-					if m:IsA("Model") and isWanted(m.Name) then
+				for _, m in ipairs(folder:GetDescendants()) do
+					if m:IsA("Model") and not scannedModels[m] and isWanted(m.Name) then
+                        scannedModels[m] = true
 						local part = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)
 						local hum = m:FindFirstChildOfClass("Humanoid")
 						if part and (not hum or hum.Health > 0) then
@@ -6656,19 +6795,25 @@ function Actions.hunt_sea(a)
 		else
             lastTarget = nil
 			State.BossTarget = nil
-            if not boatRoot then
-                setStatus("Sea 3: chưa tìm thấy thuyền của bạn. Hãy gọi thuyền và đứng gần/ ngồi vào ghế lái.")
-            elseif not boatRoot.Parent then
+            if not boatRoot or not boatRoot.Parent then
                 boatInfo = findPlayerBoat()
                 boatRoot = boatInfo and boatInfo.root
                 boatCruiseY = boatRoot and (boatRoot.Position.Y + 9) or nil
+                savedCruiseY = boatCruiseY
+                avoidingEvent = false
+                cachedUnselectedEvent = nil
+                lastAvoidScan = 0
                 if boatRoot then
                     local look = Vector3.new(boatRoot.CFrame.LookVector.X, 0, boatRoot.CFrame.LookVector.Z)
                     boatDirection = look.Magnitude > 0.01 and look.Unit or Vector3.new(1, 0, 0)
                 end
-                setStatus("Sea 3: thuyền cũ đã mất, đang tìm thuyền mới...")
+                if boatRoot then
+                    setStatus("Đã tìm thấy thuyền mới; tiếp tục tuần tra.")
+                else
+                    setStatus("Chưa tìm thấy thuyền. Hãy gọi thuyền và đứng gần hoặc ngồi vào ghế lái.")
+                end
             else
-                setStatus("Sea 3: thuyền đang thăm dò từng Danger Zone; chờ mục tiêu xuất hiện...")
+                setStatus("Đang tuần tra vùng biển đã chọn; chờ mục tiêu xuất hiện...")
             end
 			task.wait(2)
 		end
@@ -6891,8 +7036,105 @@ end
 addInfo(pDraco, "Giới hạn tự động", "Đai theo cooldown, Volcano Event, Dragon Egg và các điều kiện mastery do server xác nhận; menu không giả lập vật phẩm hay bỏ qua yêu cầu.")
 
 local pSeaEvents = addTab("Sea Events", "⚓")
+addSection(pSeaEvents, "ĐIỀU PHỐI NHIỀU SỰ KIỆN")
+
+-- Multi-select UI/state layer. These flags are shared with the sea patrol action.
+local function seaModesSummary()
+    local active = {}
+    if SeaHuntModes.Volcano then active[#active + 1] = "Núi Lửa" end
+    if SeaHuntModes.SeaBeast then active[#active + 1] = "Sea Beast" end
+    if SeaHuntModes.Terrorshark then active[#active + 1] = "Terrorshark" end
+    if SeaHuntModes.Piranha then active[#active + 1] = "Piranha" end
+    if SeaHuntModes.LeviathanIsland then active[#active + 1] = "Đảo Leviathan" end
+    if SeaHuntModes.Leviathan then active[#active + 1] = "Leviathan" end
+    if SeaHuntModes.GhostShip then active[#active + 1] = "Ghost Ship" end
+    if SeaHuntModes.PirateShip then active[#active + 1] = "Pirate Ship" end
+    if #active == 0 then return "Chưa bật chế độ săn nào." end
+    return "Đang chọn: " .. table.concat(active, " + ")
+end
+
+local function updateSeaModesStatus(message)
+    local suffix = SeaHuntModes.LeviathanSummon and " | Cho phép yêu cầu triệu hồi Leviathan" or " | Không tự yêu cầu triệu hồi"
+    setAnswer((message or seaModesSummary()) .. suffix)
+end
+
+addInfo(pSeaEvents, "Chọn nhiều chế độ", "Các công tắc độc lập và được lưu lại. Bộ quét hiện nhận diện mục tiêu theo tên Model; các mục tiêu đã bật có thể được chọn để tiếp cận/đánh. Núi Lửa và Đảo Leviathan hiện mới là cờ theo dõi/lọc, chưa có bộ tìm đường và xử lý nhiệm vụ riêng.")
+addToggle(pSeaEvents, "Theo dõi Núi Lửa (chưa tự xử lý Golem/lỗ dung nham)", SeaHuntModes.Volcano, function(v)
+    setSeaMode("Volcano", v)
+    updateSeaModesStatus()
+end, "SeaHuntVolcano")
+addToggle(pSeaEvents, "Săn Sea Beast", SeaHuntModes.SeaBeast, function(v) setSeaMode("SeaBeast", v); updateSeaModesStatus() end, "SeaHuntSeaBeast")
+addToggle(pSeaEvents, "Săn Terrorshark", SeaHuntModes.Terrorshark, function(v) setSeaMode("Terrorshark", v); updateSeaModesStatus() end, "SeaHuntTerrorshark")
+addToggle(pSeaEvents, "Săn Piranha", SeaHuntModes.Piranha, function(v) setSeaMode("Piranha", v); updateSeaModesStatus() end, "SeaHuntPiranha")
+addToggle(pSeaEvents, "Theo dõi Đảo Leviathan (chưa tự tìm đường tới đảo)", SeaHuntModes.LeviathanIsland, function(v) setSeaMode("LeviathanIsland", v); updateSeaModesStatus() end, "SeaHuntLeviathanIsland")
+addToggle(pSeaEvents, "Theo dõi Leviathan", SeaHuntModes.Leviathan, function(v) setSeaMode("Leviathan", v); updateSeaModesStatus() end, "SeaHuntLeviathan")
+addToggle(pSeaEvents, "Theo dõi Ghost Ship", SeaHuntModes.GhostShip, function(v) setSeaMode("GhostShip", v); updateSeaModesStatus() end, "SeaHuntGhostShip")
+addToggle(pSeaEvents, "Theo dõi Pirate Ship", SeaHuntModes.PirateShip, function(v) setSeaMode("PirateShip", v); updateSeaModesStatus() end, "SeaHuntPirateShip")
+addToggle(pSeaEvents, "Cho phép yêu cầu triệu hồi Leviathan (chưa nối prompt)", SeaHuntModes.LeviathanSummon, function(v)
+    setSeaMode("LeviathanSummon", v)
+    updateSeaModesStatus(SeaHuntModes.LeviathanSummon and "Đã bật tùy chọn yêu cầu triệu hồi Leviathan" or "Tùy chọn triệu hồi Leviathan đang tắt")
+end, "SeaHuntLeviathanSummon")
+addInfo(pSeaEvents, "Bộ lọc / né sự kiện", "Sự kiện đã bật được đưa vào bộ theo dõi; sự kiện chưa bật được xem là vùng cần né. Nhận diện dựa trên tên Model trong SeaBeasts, Enemies hoặc Map; tên nội bộ khác cần ánh xạ riêng.")
+addButton(pSeaEvents, "⌕ Quét tên sự kiện đang có", function()
+    local found, seen = {}, {}
+    for _, folderName in ipairs({ "SeaBeasts", "Enemies", "Map" }) do
+        local folder = Workspace:FindFirstChild(folderName)
+        if folder then
+            for _, obj in ipairs(folder:GetDescendants()) do
+                if obj:IsA("Model") then
+                    local kind = classifySeaEvent(obj.Name)
+                    if kind then
+                        local key = kind .. " · " .. obj.Name
+                        if not seen[key] then seen[key] = true; found[#found + 1] = key end
+                    end
+                end
+            end
+        end
+    end
+    table.sort(found)
+    setAnswer(#found > 0 and ("Đã nhận diện " .. #found .. " Model:\n" .. table.concat(found, "\n")) or "Chưa nhận diện được Model sự kiện trong SeaBeasts / Enemies / Map.")
+end)
+addInfo(pSeaEvents, "Cơ chế né", "Khi phát hiện sự kiện chưa chọn trong bán kính 450 stud, thuyền lưu độ cao hành trình, nâng thêm 110 stud, vượt khỏi bán kính 650 stud rồi hạ về độ cao đã lưu. Đây là nhận diện theo tên Model, cần kiểm tra trong game của bạn.")
+
+-- Tuần tra: cấu hình dùng chung với bộ lái thuyền trong Actions.hunt_sea.
+local patrolStatus = addInfo(pSeaEvents, "Tuyến tuần tra", "Không giới hạn · Vùng 1–6 · Tốc độ đặt: 120")
+local function refreshPatrolStatus()
+    local selected = {}
+    for i = 1, 6 do
+        if SeaPatrolConfig.Regions[i] then selected[#selected + 1] = tostring(i) end
+    end
+    local regionText = #selected > 0 and table.concat(selected, ",") or "Chưa chọn vùng"
+    local modeText = SeaPatrolConfig.Unlimited and "Không giới hạn" or "Theo vùng đã chọn"
+    patrolStatus.Text = modeText .. " · Vùng " .. regionText .. " · Tốc độ đặt: " .. tostring(SeaPatrolConfig.Speed)
+end
+addToggle(pSeaEvents, "Tuần tra không giới hạn", SeaPatrolConfig.Unlimited, function(v)
+    SeaPatrolConfig.Unlimited = v
+    saveSeaSettings()
+    refreshPatrolStatus()
+end, "SeaPatrolUnlimited")
+addSection(pSeaEvents, "CHỌN VÙNG BIỂN TUẦN TRA")
+for region = 1, 6 do
+    local regionId = region
+    addToggle(pSeaEvents, "Cho phép tuần tra vùng biển " .. tostring(regionId), SeaPatrolConfig.Regions[regionId], function(v)
+        SeaPatrolConfig.Regions[regionId] = v
+        saveSeaSettings()
+        refreshPatrolStatus()
+    end, "SeaPatrolRegion" .. tostring(regionId))
+end
+addButton(pSeaEvents, "− Giảm tốc độ đặt", function()
+    SeaPatrolConfig.Speed = math.max(20, SeaPatrolConfig.Speed - 10)
+    saveSeaSettings()
+    refreshPatrolStatus()
+end)
+addButton(pSeaEvents, "+ Tăng tốc độ đặt", function()
+    SeaPatrolConfig.Speed = math.min(500, SeaPatrolConfig.Speed + 10)
+    saveSeaSettings()
+    refreshPatrolStatus()
+end)
+addInfo(pSeaEvents, "Phạm vi cấu hình", "Tốc độ tuần tra được dùng bởi bộ lái thuyền. Vùng Sea 1–6 vẫn phụ thuộc HUD Danger Level của game; nếu HUD không có cấp Danger, script dùng thời gian dự phòng và đổi hướng.")
+
 addSection(pSeaEvents, "SĂN SỰ KIỆN BIỂN")
-addInfo(pSeaEvents, "Điều kiện", "Gọi thuyền của bạn và ngồi vào ghế lái để bắt đầu. Trước khi nhân vật bay đi đánh, script sẽ nhảy khỏi ghế; thuyền giữ độ cao thấp-vừa và quét lần lượt Sea Danger 1→6.")
+addInfo(pSeaEvents, "Điều kiện", "Gọi thuyền và đứng gần hoặc ngồi vào ghế lái trước khi chạy. Bộ lái sẽ thử tìm lại thuyền nếu chưa thấy; tốc độ, cờ sự kiện và vùng đã chọn được lưu. Lưu ý: HUD Danger Level/time fallback hiện chỉ là bộ đổi hướng tuần tra, chưa xác nhận tương ứng chính xác Sea 1–6 trong mọi map.")
 addSection(pSeaEvents, "CHẾ ĐỘ ĐÁNH SEA EVENT")
 addButton(pSeaEvents, "⚡ Chế độ 1 · Trái có M1 gây sát thương", function()
     State.SeaCombatMode = "FruitM1"
