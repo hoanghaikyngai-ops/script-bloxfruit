@@ -2766,3 +2766,2077 @@ addInfo(pAI, "Phạm vi", "Quest • Farm • Boss • Elite • Sea • Fruit �
 
 selectTab("Farm")
 Footer.Text = "H-HUB v7.3.0 | Mobile Optimized + Bring Hybrid | RightShift: ẩn/hiện"
+------------------------------------------------------------------
+-- BẢNG AI AGENT + DOCK (AI luân phiên với bảng nhạc)
+------------------------------------------------------------------
+; (function()
+--=====================================================================
+-- H-HUB BRAIN v3.1 (TĨNH, OFFLINE, NHÚNG TRỰC TIẾP)
+--=====================================================================
+local BrainLib = (function()
+local HttpService = game:GetService("HttpService")
+local Brain = {}
+Brain.__index = Brain
+---------------- chuẩn hoá tiếng Việt -> ASCII ----------------
+local ACCENT = {
+a = "àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴ",
+e = "èéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄ",
+i = "ìíịỉĩÌÍỊỈĨ",
+o = "òóọỏõôồốộổỗơờớợởỡÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠ",
+u = "ùúụủũưừứựửữÙÚỤỦŨƯỪỨỰỬỮ",
+y = "ỳýỵỷỹỲÝỴỶỸ",
+d = "đĐ",
+}
+local MAP = {}
+for base, chars in pairs(ACCENT) do
+for _, cp in utf8.codes(chars) do MAP[cp] = base end
+end
+local function norm(s)
+s = tostring(s or "")
+local ok, res = pcall(function()
+local out = {}
+for _, cp in utf8.codes(s) do
+local b = MAP[cp]
+if b then out[#out + 1] = b
+elseif cp < 128 then out[#out + 1] = string.char(cp)
+else out[#out + 1] = " " end
+end
+return table.concat(out)
+end)
+if ok then s = res end
+s = s:lower():gsub("[^%w]+", " ")
+return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+local function words(s)
+local t = {}
+for w in s:gmatch("%S+") do t[#t + 1] = w end
+return t
+end
+local function lev(a, b)
+if a == b then return 0 end
+local la, lb = #a, #b
+if la == 0 then return lb end
+if lb == 0 then return la end
+local prev, cur = {}, {}
+for j = 0, lb do prev[j] = j end
+for i = 1, la do
+cur[0] = i
+local ca = a:byte(i)
+for j = 1, lb do
+local cost = (ca == b:byte(j)) and 0 or 1
+cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+end
+prev, cur = cur, prev
+end
+return prev[lb]
+end
+local function fuzzyWord(a, b)
+if a == b then return true end
+local m = math.max(#a, #b)
+if m <= 4 then return math.abs(#a - #b) <= 1 and lev(a, b) <= 1 end
+return lev(a, b) <= (m >= 9 and 2 or 1)
+end
+local function hasPhrase(text, phrase)
+return (" " .. text .. " "):find(" " .. phrase .. " ", 1, true) ~= nil
+end
+local function set(list)
+local t = {}
+for _, w in ipairs(list) do t[w] = true end
+return t
+end
+local ON = set({ "bat", "mo", "kich", "hoat", "on", "enable", "start", "chay", "khoi", "activate", "turn" })
+local OFF = set({ "tat", "ngung", "off", "disable", "stop", "huy", "thoi", "ngat", "khoa", "pause", "cancel" })
+local FLIP = set({ "toggle", "dao", "lat", "switch" })
+local INC = set({ "tang", "nang", "them", "increase", "up", "cao", "lon", "nhanh" })
+local DEC = set({ "giam", "ha", "bot", "decrease", "down", "thap", "nho", "cham" })
+local STOPW = set({ "the", "of", "a", "an", "cua", "cho", "toi", "minh", "giup", "voi", "di", "nhe", "nha", "ne", "thu", "xem" })
+local function verbOf(ws)
+local hasLai = false
+for _, w in ipairs(ws) do if w == "lai" or w == "het" then hasLai = true end end
+for _, w in ipairs(ws) do
+if w == "dung" and hasLai then return "off" end
+if ON[w] then return "on" elseif OFF[w] then return "off" elseif FLIP[w] then return "flip" end
+end
+return nil
+end
+local function incdecOf(ws)
+for _, w in ipairs(ws) do
+if INC[w] then return 1 elseif DEC[w] then return -1 end
+end
+return nil
+end
+local function numberOf(text)
+local k = text:match("(%d+)%s?k%f[%W]")
+if k then return tonumber(k) * 1000 end
+local n = text:match("(%d+)")
+return n and tonumber(n) or nil
+end
+local function cleanName(n)
+return (tostring(n):gsub("%s*%[.-%]", ""))
+end
+local function bestName(text, names)
+local tw = words(text)
+local best, bestScore
+for _, name in ipairs(names) do
+local nw = words(norm(name))
+local sig, hit, longest = 0, 0, 0
+for _, w in ipairs(nw) do
+if not STOPW[w] then
+sig = sig + 1
+for _, t in ipairs(tw) do
+if t == w or fuzzyWord(t, w) then
+hit = hit + 1
+if #w > longest then longest = #w end
+break
+end
+end
+end
+end
+if sig > 0 and hit > 0 and longest >= 3 then
+local ratio = hit / sig
+if ratio >= 0.5 then
+local score = ratio + 0.01 * hit - 0.001 * #nw
+if not bestScore or score > bestScore then best, bestScore = name, score end
+end
+end
+end
+return best, bestScore
+end
+---------------- KIẾN THỨC ----------------
+local GUIDES = {
+{ names = { "godhuman", "god human" }, text = "Godhuman (Sea 3): cần mastery cao ở các võ + nguyên liệu + Beli/Fragments." },
+{ names = { "cdk", "cursed dual katana" }, text = "Cursed Dual Katana (Sea 3): cần sở hữu cả Tushita lẫn Yama, đủ mastery, rồi làm chuỗi thử thách." },
+{ names = { "yama" }, text = "Yama (Sea 3): rút kiếm ở Haunted Castle sau khi đủ điều kiện (hạ nhiều Elite)." },
+{ names = { "soul guitar", "guitar" }, text = "Soul Guitar (Sea 3): làm chuỗi đố ở Haunted Castle vào đêm trăng tròn." },
+{ names = { "race v4", "tong v4", "temple of time" }, text = "Race V4 (Sea 3): cần Race V3, tìm Mirage Island lấy Blue Gear, rồi tới Temple of Time." },
+{ names = { "raid", "thuc tinh", "awaken" }, text = "Raid: mua chip raid, mở raid và dọn 5 đảo để nhận Fragments / thức tỉnh trái." },
+{ names = { "rip indra", "indra" }, text = "rip_indra: ở Sea 2 (Lv 1500+) là boss trong chuỗi mở Sea 3." },
+{ names = { "haki", "buso", "ken", "quan sat" }, text = "Haki: Auto Haki bật Buso, Auto Ken bật Haki quan sát." },
+{ names = { "dragon egg", "trung rong" }, text = "Dragon Egg: dùng cho Draco Race, đổi ở Dragon Wizard sau khi có Dojo Belt đen." },
+{ names = { "hydra", "hydra island", "dao hydra" }, text = "Hydra Island (Sea 3): có Dragon Dojo. Nói 'tele tới Hydra Island'." },
+}
+local GUIDE_NAMES, GUIDE_BY_NAME = {}, {}
+for _, g in ipairs(GUIDES) do
+for _, n in ipairs(g.names) do
+GUIDE_NAMES[#GUIDE_NAMES + 1] = n
+GUIDE_BY_NAME[n] = g
+end
+end
+local CHAINS = {
+{
+id = "race_v2",
+names = { "race v2", "tong v2", "tien hoa toc", "evolve race", "alchemist" },
+title = "Race V2 (Sea 2)",
+info = "Race V2: gặp NPC Alchemist, nhận nhiệm vụ và gom 3 loại hoa.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 2 }, text = "Kiểm tra đang ở Sea 2" },
+{ tool = "fly_to_object", args = { name = "Alchemist" }, text = "Bay tới Alchemist" },
+{ tool = "call_remote", args = { args = { "Alchemist", "1" } }, text = "Nhận nhiệm vụ Alchemist" },
+{ tool = "manual", args = { text = "Hái đủ 3 loại hoa (xanh/đỏ/vàng)." }, text = "Chờ bạn gom hoa" },
+{ tool = "fly_to_object", args = { name = "Alchemist" }, text = "Quay lại Alchemist" },
+{ tool = "call_remote", args = { args = { "Alchemist", "2" } }, text = "Nộp hoa" },
+{ tool = "call_remote", args = { args = { "Alchemist", "3" } }, text = "Hoàn tất nâng cấp" },
+},
+},
+{
+id = "race_v3",
+names = { "race v3", "tong v3", "arowe" },
+title = "Race V3 (Sea 3)",
+info = "Race V3: gặp NPC Arowe ở Sea 3 và làm nhiệm vụ theo từng tộc.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 3 }, text = "Kiểm tra đang ở Sea 3" },
+{ tool = "fly_to_object", args = { name = "Arowe" }, text = "Bay tới Arowe" },
+{ tool = "manual", args = { text = "Nói chuyện với Arowe và làm yêu cầu theo tộc." }, text = "Chờ bạn làm nhiệm vụ tộc" },
+},
+},
+{
+id = "dragon_talon",
+names = { "dragon talon", "dragon claw", "vo rong", "dragon breath" },
+title = "Dragon Talon (Sea 3)",
+info = "Dragon Talon: Sea 3, NPC Uzoth ở Dragon Dojo trên Hydra Island.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 3 }, text = "Kiểm tra đang ở Sea 3" },
+{ tool = "tele_island", args = { name = "Hydra Island" }, text = "Tele tới Hydra Island" },
+{ tool = "fly_to_object", args = { name = "Uzoth" }, text = "Bay tới Uzoth (Dragon Dojo)" },
+{ tool = "manual", args = { text = "Nói chuyện với Uzoth, nộp Fire Essence + Beli + Fragments." }, text = "Chờ bạn mua / nâng cấp" },
+},
+},
+{
+id = "dojo_belts",
+names = { "dojo belt", "dojo belts", "dai dojo", "belt dojo", "dojo trainer", "dojo" },
+title = "Dojo Belts (Sea 3, Hydra)",
+info = "Dojo Belts: Sea 3, cần Dragon Talon mastery 500.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 3 }, text = "Kiểm tra đang ở Sea 3" },
+{ tool = "tele_island", args = { name = "Hydra Island" }, text = "Tele tới Hydra Island" },
+{ tool = "fly_to_object", args = { name = "Dojo Trainer" }, text = "Bay tới Dojo Trainer" },
+{ tool = "manual", args = { text = "Cầm Dragon Talon (mastery 500), nói chuyện với Dojo Trainer." }, text = "Chờ bạn nhận nhiệm vụ đai" },
+{ tool = "farm_for", args = { seconds = 420 }, text = "Farm quái cùng cấp (7 phút)" },
+{ tool = "fly_to_object", args = { name = "Dojo Trainer" }, text = "Quay lại Dojo Trainer" },
+{ tool = "manual", args = { text = "Nộp nhiệm vụ và nhận đai." }, text = "Chờ bạn nhận đai" },
+},
+},
+{
+id = "draco_race",
+names = { "draco race", "tong rong", "dragon race", "draco", "tong draco" },
+title = "Draco Race (Sea 3)",
+info = "Draco Race: hoàn tất chuỗi Dojo Belt tới đai Đen, nói chuyện với Dragon Wizard.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 3 }, text = "Kiểm tra đang ở Sea 3" },
+{ tool = "tele_island", args = { name = "Hydra Island" }, text = "Tele tới Hydra Island" },
+{ tool = "fly_to_object", args = { name = "Dragon Wizard" }, text = "Bay tới Dragon Wizard" },
+{ tool = "manual", args = { text = "Đưa Dojo Belt đen + Dragon Egg cho Dragon Wizard." }, text = "Chờ bạn hoàn tất tộc Rồng" },
+},
+},
+{
+id = "sea_event",
+names = { "sea event", "su kien bien", "sea beast", "quai bien", "terrorshark", "piranha", "leviathan", "san quai bien", "thuyen ma" },
+title = "Sea Event",
+info = "Sea Event: ra biển bằng thuyền, Sea Beast / Terrorshark / Piranha xuất hiện theo chu kỳ.",
+steps = {
+{ tool = "manual", args = { text = "Lên thuyền, ra vùng biển có sự kiện, rồi gõ 'tiếp tục'." }, text = "Chờ bạn ra biển" },
+{ tool = "hunt_sea", args = { seconds = 300 }, text = "Săn sự kiện biển (5 phút)" },
+},
+},
+{
+id = "full_progression",
+names = { "len max", "max level", "full tu dong", "choi giup", "cay thue", "lam tat ca", "len cap toi da", "tu dong het" },
+title = "Cày thuê: lên max level",
+info = "Tuyến chính mặc định tới Lv 2800.",
+steps = {
+{ tool = "set_config", args = { feature = "AutoSea", value = true }, text = "Bật Auto Sea" },
+{ tool = "farm_to_level", args = { level = 2800 }, text = "Cày tới Lv 2800" },
+},
+},
+{
+id = "tushita",
+names = { "tushita", "kiem tushita", "lay tushita" },
+title = "Tushita (Sea 3)",
+info = "Tushita: mở bằng chuỗi đuốc ở Floating Turtle rồi hạ boss Longma.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 3 }, text = "Kiểm tra Sea 3" },
+{ tool = "tele_island", args = { name = "Floating Turtle" }, text = "Tele tới Floating Turtle" },
+{ tool = "manual", args = { text = "Thắp các đuốc theo thứ tự yêu cầu, xong gõ 'tiếp tục'." }, text = "Chờ bạn thắp đuốc" },
+{ tool = "kill_mob", args = { name = "Longma", count = 1, timeout = 300 }, text = "Hạ Longma" },
+},
+},
+{
+id = "elite_hunter",
+names = { "elite hunter", "san elite", "elite boss", "diablo", "urban", "deandre" },
+title = "Elite Hunter (Sea 3)",
+info = "Elite Hunter: nhận nhiệm vụ từ NPC Elite Hunter ở Sea 3.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 3 }, text = "Kiểm tra Sea 3" },
+{ tool = "set_config", args = { feature = "AutoElite", value = true }, text = "Bật Auto Elite" },
+},
+},
+{
+id = "pole",
+names = { "pole", "pole v1", "thunder god" },
+title = "Pole v1 (Sea 1)",
+info = "Pole: hạ boss Thunder God ở Upper Skylands.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 1 }, text = "Kiểm tra Sea 1" },
+{ tool = "tele_island", args = { name = "Skylands" }, text = "Tele tới Skylands" },
+{ tool = "kill_mob", args = { name = "Thunder God", count = 1, timeout = 300 }, text = "Hạ Thunder God" },
+},
+},
+{
+id = "saber",
+names = { "saber", "kiem saber", "lay saber" },
+title = "Saber (Sea 1)",
+info = "Saber: giải đố ở Jungle/Desert để gọi Saber Expert.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 1 }, text = "Kiểm tra Sea 1" },
+{ tool = "tele_island", args = { name = "Jungle" }, text = "Tele tới Jungle" },
+{ tool = "manual", args = { text = "Giải đố đuốc/cần gạt tới khi Saber Expert xuất hiện." }, text = "Chờ bạn giải đố" },
+{ tool = "kill_mob", args = { name = "Saber Expert", count = 1, timeout = 300 }, text = "Hạ Saber Expert" },
+},
+},
+{
+id = "dough_king",
+names = { "dough king", "bot nhao", "cake prince", "sweet chalice" },
+title = "Dough King (Sea 3)",
+info = "Dough King: hạ Cake Prince bằng cách dọn quái ở Sea of Treats.",
+steps = {
+{ tool = "ensure_sea", args = { sea = 3 }, text = "Kiểm tra Sea 3" },
+{ tool = "tele_island", args = { name = "Sea of Treats" }, text = "Tele tới Sea of Treats" },
+{ tool = "manual", args = { text = "Dùng Sweet Chalice để triệu hồi, xong gõ 'tiếp tục'." }, text = "Chờ bạn triệu hồi" },
+{ tool = "kill_mob", args = { name = "Dough King", count = 1, timeout = 400 }, text = "Hạ Dough King" },
+},
+},
+}
+local CHAIN_NAMES, CHAIN_BY_NAME = {}, {}
+for _, c in ipairs(CHAINS) do
+for _, n in ipairs(c.names) do
+CHAIN_NAMES[#CHAIN_NAMES + 1] = n
+CHAIN_BY_NAME[n] = c
+end
+end
+local BOSSES = set({ "ice admiral", "rip indra", "don swan", "saber expert", "the gorilla king", "bobby", "the saw", "yeti",
+"vice admiral", "warden", "chief warden", "swan", "magma admiral", "fishman lord", "wysper", "thunder god", "cyborg",
+"diamond", "jeremy", "fajita", "smoke admiral", "awakened ice admiral", "tide keeper", "darkbeard", "cake queen",
+"dough king", "soul reaper", "cursed captain", "greybeard", "stone", "island empress", "kilo admiral",
+"captain elephant", "beautiful pirate", "longma", "mob leader", "diablo", "urban", "deandre", "cake prince", "order" })
+local DEPS = { AutoSea = { "AutoFarm" }, AutoSkill = { "AutoFarm" }, AutoHop = { "AutoFarm" } }
+local KILL_CUES = { "danh", "diet", "giet", "san", "kill", "ha guc", "tieu diet", "attack", "hunt", "chem", "nga", "triet ha", "xu", "dap", "ban" }
+local NAV_CUES = { "den", "toi", "bay den", "bay toi", "di den", "di toi", "ghe", "bay", "lai gan", "tim", "chay toi", "chay den" }
+local TELE_CUES = { "tele", "teleport", "dich chuyen", "dich", "bay toi", "bay den", "di toi", "di den", "den", "toi", "qua dao", "sang dao", "ve dao", "chuyen toi", "chuyen den" }
+local ACT_CUES = { "lam", "lay", "hoan thanh", "chay", "bat dau", "thuc hien", "tu dong", "nhan", "xong", "di lam", "tien hanh", "cay", "get", "unlock", "mo khoa", "len" }
+local GUIDE_CUES = { "huong dan", "cach", "lam sao", "nhu the nao", "how", "chi", "la gi", "can gi", "yeu cau", "o dau", "dieu kien", "guide", "tips", "meo" }
+local HELP = "Mình là AI nội bộ (offline). Thử: 'bật auto farm và haki' · 'tắt fullbright' · 'tăng tốc độ bay lên 300' · 'lên level 1500' · 'qua sea 2' · 'đánh Ice Admiral' · 'tele tới Hydra Island' · 'làm race v2' · 'lấy dragon talon' · 'làm draco race' · 'săn sea beast' · 'cày thuê lên max' · 'tiếp tục' · 'gợi ý' · 'trạng thái'."
+local function pick(list) return list[math.random(#list)] end
+function Brain.new(opt)
+local self = setmetatable({}, Brain)
+self.Name = opt and opt.Name or "AI"
+self.FileName = opt and opt.FileName
+self.features = {}
+self._aliases = {}
+self._dirty = true
+self._ap = {}
+self.mem = { lastFeature = nil, uses = {}, learned = {}, turns = 0, lastChain = nil }
+self:_load()
+return self
+end
+function Brain:_load()
+pcall(function()
+if self.FileName and readfile and isfile and isfile(self.FileName) then
+local data = HttpService:JSONDecode(readfile(self.FileName))
+if type(data) == "table" then
+if type(data.learned) == "table" then self.mem.learned = data.learned end
+if type(data.uses) == "table" then self.mem.uses = data.uses end
+if type(data.lastFeature) == "string" then self.mem.lastFeature = data.lastFeature end
+if type(data.lastChain) == "string" then self.mem.lastChain = data.lastChain end
+end
+end
+end)
+end
+function Brain:_save()
+pcall(function()
+if self.FileName and writefile then
+writefile(self.FileName, HttpService:JSONEncode({
+learned = self.mem.learned, uses = self.mem.uses,
+lastFeature = self.mem.lastFeature, lastChain = self.mem.lastChain,
+}))
+end
+end)
+end
+function Brain:AddFeature(key, aliases, def)
+def = def or {}
+self.features[key] = {
+key = key, kind = def.kind or "toggle", label = def.label or key,
+min = def.min, max = def.max, aliases = aliases or {},
+}
+self._dirty = true
+end
+function Brain:_rebuild()
+local seen, list = {}, {}
+local function add(alias, key)
+alias = norm(alias)
+if alias == "" then return end
+local id = key .. "|" .. alias
+if seen[id] then return end
+seen[id] = true
+list[#list + 1] = { alias = alias, words = words(alias), key = key }
+end
+for key, def in pairs(self.features) do
+add(def.label, key)
+add(key, key)
+for _, a in ipairs(def.aliases) do add(a, key) end
+end
+for _, l in ipairs(self.mem.learned) do
+if type(l) == "table" and self.features[l.key] then add(l.alias, l.key) end
+end
+self._aliases = list
+self._dirty = false
+end
+function Brain:matchFeatures(text)
+local tw = words(text)
+local used, found = {}, {}
+while true do
+local best
+for _, it in ipairs(self._aliases) do
+local ok, score, taken, idxs = true, 0, {}, {}
+for _, aw in ipairs(it.words) do
+local hit, kind
+for i, w in ipairs(tw) do
+if not used[i] and not taken[i] then
+if w == aw then hit, kind = i, 1; break
+elseif not hit and fuzzyWord(w, aw) then hit, kind = i, 0.8 end
+end
+end
+if not hit then ok = false; break end
+taken[hit] = true
+idxs[#idxs + 1] = hit
+score = score + kind
+end
+if ok and (not best or score > best.score or (score == best.score and #it.words > #best.it.words)) then
+best = { it = it, score = score, idxs = idxs }
+end
+end
+if not best then break end
+local pos = math.huge
+for _, i in ipairs(best.idxs) do
+used[i] = true
+if i < pos then pos = i end
+end
+local dup = false
+for _, f in ipairs(found) do if f.key == best.it.key then dup = true end end
+if not dup then found[#found + 1] = { key = best.it.key, pos = pos } end
+end
+table.sort(found, function(a, b) return a.pos < b.pos end)
+local keys = {}
+for _, f in ipairs(found) do keys[#keys + 1] = f.key end
+return keys
+end
+local function onOff(v) return v and "bật" or "tắt" end
+local function enabledList(self, env)
+local on = {}
+for key, def in pairs(self.features) do
+if def.kind == "toggle" and env.cfg and env.cfg[key] then on[#on + 1] = def.label end
+end
+table.sort(on)
+return on
+end
+local function farmSpot(env)
+local q = env.quest
+if q and q.mob then return q.mob end
+return nil
+end
+local function advise(self, env)
+local lv, sea = env.level or 1, env.sea or 1
+local cfg = env.cfg or {}
+local tips = {}
+local function tip(t) tips[#tips + 1] = "• " .. t end
+if env.hp and env.hpMax and env.hpMax > 0 and env.hp / env.hpMax < 0.35 then
+tip("Máu đang thấp - nên hồi máu / bật Máu An Toàn.")
+end
+local spot = farmSpot(env)
+if sea == 1 then
+if lv < 700 then
+tip("Sea 1 (Lv " .. lv .. "): farm quest" .. (spot and (" '" .. spot .. "'") or "") .. ", mục tiêu Lv 700.")
+else
+tip("Đã đủ Lv 700: nói 'qua sea 2'.")
+end
+elseif sea == 2 then
+if lv < 1500 then
+tip("Sea 2 (Lv " .. lv .. "): farm tới Lv 1500 rồi 'qua sea 3'.")
+else
+tip("Đủ Lv 1500: nói 'qua sea 3'.")
+end
+else
+if lv < 2800 then
+tip("Sea 3 (Lv " .. lv .. "): farm tới Lv 2800.")
+else
+tip("Gần max level - nhắm tới tộc/vũ khí: 'làm dragon talon', 'làm draco race'.")
+end
+end
+if not cfg.AutoFarm then tip("Auto Farm đang tắt - nói 'bật auto farm'.") end
+if cfg.AutoHaki == false then tip("Auto Haki chưa bật.") end
+while #tips > 6 do table.remove(tips) end
+return table.concat(tips, "\n")
+end
+local function statusText(self, env)
+local parts = { string.format("Lv %s | Sea %s", tostring(env.level or "?"), tostring(env.sea or "?")) }
+if env.island then parts[#parts + 1] = "Gần đảo: " .. tostring(env.island) end
+if env.hp then parts[#parts + 1] = string.format("HP %d/%d", env.hp, env.hpMax or env.hp) end
+if env.questUI and env.questUI ~= "không có" then parts[#parts + 1] = "Quest: " .. env.questUI
+elseif env.quest then parts[#parts + 1] = "Quest dự kiến: " .. tostring(env.quest.mob) end
+if env.enemies and env.enemies[1] then
+parts[#parts + 1] = string.format("Quái gần nhất: %s (%d stud)", cleanName(env.enemies[1].name), env.enemies[1].dist or 0)
+end
+if env.status then parts[#parts + 1] = "Farm: " .. tostring(env.status) end
+if env.tele then parts[#parts + 1] = "Tele: " .. tostring(env.tele) end
+local on = enabledList(self, env)
+parts[#parts + 1] = #on > 0 and ("Đang bật: " .. table.concat(on, ", ")) or "Chưa bật tính năng nào"
+parts[#parts + 1] = env.agent and "AI đang chạy tác vụ" or "AI rảnh"
+return table.concat(parts, " | ")
+end
+local function R(reply, action) return { reply = reply or "", action = action } end
+local function toggleActions(key, state, env)
+local cfg = env.cfg or {}
+local acts, notes = {}, {}
+if state then
+if DEPS[key] then
+for _, dep in ipairs(DEPS[key]) do
+if cfg[dep] ~= true then
+acts[#acts + 1] = { type = "toggle", feature = dep, state = true }
+notes[#notes + 1] = "bật kèm " .. dep
+end
+end
+end
+if key == "AutoPumpkin" and cfg.AutoFarm then
+acts[#acts + 1] = { type = "toggle", feature = "AutoFarm", state = false }
+notes[#notes + 1] = "tạm tắt Auto Farm"
+end
+if key == "AutoFarm" and cfg.AutoPumpkin then
+acts[#acts + 1] = { type = "toggle", feature = "AutoPumpkin", state = false }
+notes[#notes + 1] = "tắt Auto Bí Ngô"
+end
+end
+acts[#acts + 1] = { type = "toggle", feature = key, state = state }
+return acts, notes
+end
+local function chainPlanReply(chain, env)
+local steps = {}
+for _, s in ipairs(chain.steps) do steps[#steps + 1] = s end
+return "Chuỗi '" .. chain.title .. "' gồm " .. #steps .. " bước.", { type = "agent_plan", steps = steps }
+end
+function Brain:_clause(text, env, ctx, raw)
+local ws = words(text)
+local cfg = env.cfg or {}
+local function hasAny(list)
+for _, p in ipairs(list) do if hasPhrase(text, p) then return true end end
+return false
+end
+local function think(t) ctx.thoughts[#ctx.thoughts + 1] = t end
+if hasAny({ "help", "tro giup", "ban lam duoc gi", "chuc nang", "lenh" }) then
+think("Người dùng hỏi trợ giúp.")
+return R(HELP)
+end
+if hasAny({ "cam on", "thanks", "thank you" }) then
+return R(pick({ "Không có gì!", "Sẵn sàng giúp tiếp." }))
+end
+if hasAny({ "tiep tuc", "continue", "xong roi", "ok tiep" }) then
+think("Người dùng báo đã xong bước thủ công.")
+return R("Ok, mình chạy tiếp kế hoạch.", { type = "agent_continue" })
+end
+local feats = self:matchFeatures(text)
+if #feats > 0 then self.mem.lastFeature = feats[#feats] end
+local verb = verbOf(ws)
+local incdec = incdecOf(ws)
+local num = numberOf(text)
+if hasAny({ "tat het", "tat tat ca", "dung het", "all off" }) then
+return R("Đã tắt toàn bộ tính năng tự động.", { type = "all_off" })
+end
+if hasAny({ "trang thai", "tinh trang", "dang lam gi", "bao cao", "status" }) then
+return R(statusText(self, env))
+end
+if hasAny({ "bao lau", "eta", "khi nao len", "toc do cay" }) then
+return R(string.format("Level %s, mục tiêu %s. Tốc độ: %s level/giờ, ETA: %s.",
+tostring(env.level or "?"), tostring(env.targetLevel or "?"), tostring(env.perHour or "?"), tostring(env.eta or "--")))
+end
+if hasAny({ "goi y", "nen lam gi", "lam gi tiep", "tu van" }) then
+think("Phân tích Lv/Sea/trạng thái để gợi ý.")
+return R(advise(self, env))
+end
+if not hasAny({ "auto" }) then
+local target = text:match("sea (%d)")
+if target and hasAny({ "qua", "sang", "len", "den", "di", "chuyen" }) then
+local t = tonumber(target)
+local sea, lv = env.sea or 1, env.level or 1
+if t == sea then return R("Bạn đang ở Sea " .. sea .. " rồi.") end
+if t == 1 then
+return R("Quay về Sea 1.", { type = "agent_plan", steps = {
+{ tool = "call_remote", args = { args = { "TravelMain" } }, text = "Về Sea 1" } } })
+end
+if t == 2 and sea == 1 then
+if lv < 700 then
+return R("Cần Lv 700 để sang Sea 2.", { type = "batch", list = {
+{ type = "set", feature = "TargetLevel", value = 700 },
+{ type = "toggle", feature = "AutoFarm", state = true } } })
+end
+return R("Đủ Lv 700: bật Auto Sea + Auto Farm.", { type = "batch", list = {
+{ type = "set", feature = "TargetLevel", value = 2800 },
+{ type = "toggle", feature = "AutoFarm", state = true },
+{ type = "toggle", feature = "AutoSea", state = true } } })
+end
+if t == 3 and sea == 2 then
+if lv < 1500 then
+return R("Cần Lv 1500 để sang Sea 3.", { type = "batch", list = {
+{ type = "set", feature = "TargetLevel", value = 1500 },
+{ type = "toggle", feature = "AutoFarm", state = true } } })
+end
+return R("Đủ Lv 1500: bật Auto Sea + Auto Farm.", { type = "batch", list = {
+{ type = "set", feature = "TargetLevel", value = 2800 },
+{ type = "toggle", feature = "AutoFarm", state = true },
+{ type = "toggle", feature = "AutoSea", state = true } } })
+end
+end
+end
+if not hasAny({ "muc tieu" }) and num and (hasAny({ "len level", "cay toi", "cay den", "len lv" })
+or (hasAny({ "cay", "farm", "len" }) and hasAny({ "level", "lv" }))) then
+local n = math.clamp(num, 0, 3000)
+local lv, sea = env.level or 1, env.sea or 1
+if n <= lv and n > 0 then return R("Bạn đã Lv " .. lv .. " rồi.") end
+local list = {
+{ type = "set", feature = "TargetLevel", value = n },
+{ type = "toggle", feature = "AutoQuest", state = true },
+{ type = "toggle", feature = "BringMob", state = true },
+{ type = "toggle", feature = "AutoHaki", state = true },
+{ type = "toggle", feature = "AutoFarm", state = true },
+}
+local note = ""
+if (sea == 1 and n >= 700) or (sea == 2 and n >= 1500) then
+list[#list + 1] = { type = "toggle", feature = "AutoSea", state = true }
+note = " Bật luôn Auto Sea."
+end
+think("Mục tiêu level " .. n .. ".")
+return R(string.format("Lên Lv %d: bật Auto Farm + Quest + Bring Mob + Haki.%s", n, note), { type = "batch", list = list })
+end
+local polite = hasAny({ "co the", "giup", "lam on", "hay", "vui long" })
+local isQ = (raw:find("?", 1, true) ~= nil or text:match("%f[%w]khong$") ~= nil or text:match("%f[%w]chua$") ~= nil
+or hasAny({ "dang bat", "dang tat", "co dang" })) and not (polite and verb ~= nil)
+if #feats == 0 and verb and self.mem.lastFeature and hasAny({ "no", "cai do", "tinh nang do" }) then
+feats = { self.mem.lastFeature }
+end
+local inherited = (verb == nil and num == nil and incdec == nil and ctx.verb) or nil
+local explicit = verb ~= nil or num ~= nil or incdec ~= nil or isQ or inherited ~= nil or (#feats > 0 and not isQ)
+if #feats > 0 and explicit then
+local replies, acts = {}, {}
+for _, key in ipairs(feats) do
+local def = self.features[key]
+if def then
+self.mem.lastFeature = key
+self.mem.uses[key] = (self.mem.uses[key] or 0) + 1
+if def.kind == "command" then
+replies[#replies + 1] = "Thực hiện: " .. def.label .. "."
+acts[#acts + 1] = { type = "run", feature = key }
+elseif def.kind == "value" then
+local cur = cfg[key]
+if num == nil and incdec == nil then
+replies[#replies + 1] = def.label .. " hiện là " .. tostring(cur or "?")
+else
+local value
+local absolute = incdec == nil or text:find("len %d") or text:find("thanh %d")
+if absolute and num ~= nil then value = num
+else
+local step = num or math.max(1, math.floor(((def.max or 100) - (def.min or 0)) / 10))
+value = (tonumber(cur) or 0) + (incdec or 1) * step
+end
+local clamped = math.clamp(value, def.min or value, def.max or value)
+replies[#replies + 1] = string.format("Đặt %s = %s.", def.label, tostring(clamped))
+acts[#acts + 1] = { type = "set", feature = key, value = clamped }
+end
+else
+if isQ then
+replies[#replies + 1] = def.label .. " đang " .. onOff(cfg[key] and true or false) .. "."
+else
+local v = verb or inherited or "on"
+if v == "flip" then
+replies[#replies + 1] = "Đảo trạng thái " .. def.label .. "."
+acts[#acts + 1] = { type = "flip", feature = key }
+else
+local state = (v == "on")
+local list, notes = toggleActions(key, state, env)
+for _, a in ipairs(list) do acts[#acts + 1] = a end
+local line = "Đã " .. onOff(state) .. " " .. def.label
+if #notes > 0 then line = line .. " (" .. table.concat(notes, "; ") .. ")" end
+replies[#replies + 1] = line .. "."
+end
+end
+end
+end
+end
+if verb then ctx.verb = verb end
+local action
+if #acts == 1 then action = acts[1] elseif #acts > 1 then action = { type = "batch", list = acts } end
+self:_save()
+return R(table.concat(replies, " "), action)
+end
+local cname = bestName(text, CHAIN_NAMES)
+if cname and not (verb and #feats > 0) and not (hasAny(KILL_CUES) and BOSSES[norm(cname)]) then
+local c = CHAIN_BY_NAME[cname]
+self.mem.lastChain = c.id
+local wantsGuide = hasAny(GUIDE_CUES)
+local wantsAct = hasAny(ACT_CUES)
+if wantsAct and not wantsGuide and c.steps then
+think("Nhận diện chuỗi '" .. c.title .. "'.")
+local reply, act = chainPlanReply(c, env)
+return R(reply, act)
+end
+return R(c.info .. ". Nói 'làm " .. c.names[1] .. "' để chạy.")
+end
+local gname = bestName(text, GUIDE_NAMES)
+if gname and #feats == 0 and not hasAny(KILL_CUES) then
+return R(GUIDE_BY_NAME[gname].text)
+end
+if #feats > 0 then
+local key = feats[1]
+local def = self.features[key]
+if def.kind == "toggle" then
+self.mem.lastFeature = key
+return R("Đảo trạng thái " .. def.label .. ".", { type = "flip", feature = key })
+elseif def.kind == "command" then
+return R("Thực hiện: " .. def.label .. ".", { type = "run", feature = key })
+elseif def.kind == "value" then
+return R(def.label .. " hiện là " .. tostring(cfg[key] or "?"))
+end
+end
+return R("Mình chưa hiểu '" .. raw .. "'. Nói 'help' để xem các lệnh.")
+end
+local function splitClauses(raw)
+local s = raw:gsub("[,;\n]", "\1")
+local out = {}
+for part in (s .. "\1"):gmatch("([^\1]*)\1") do
+local n = norm(part)
+if n ~= "" then
+local padded = " " .. n .. " "
+for _, conj in ipairs({ " sau do ", " dong thoi ", " roi ", " xong ", " and ", " va " }) do
+padded = (padded:gsub(conj, " \1 "))
+end
+for sub in padded:gmatch("([^\1]+)") do
+local t = sub:gsub("^%s+", ""):gsub("%s+$", "")
+if t ~= "" then out[#out + 1] = { text = t, raw = part } end
+end
+end
+end
+return out
+end
+function Brain:Process(text, env)
+env = type(env) == "table" and env or {}
+if self._dirty then self:_rebuild() end
+self.mem.turns = self.mem.turns + 1
+local raw = tostring(text or "")
+local normalized = norm(raw)
+if self.mem.lastFeature and self.features[self.mem.lastFeature] then
+local short = words(normalized)
+if #short <= 2 and (verbOf(short) ~= nil or hasPhrase(normalized, "tiep tuc")) then
+raw = self.features[self.mem.lastFeature].label .. " " .. raw
+end
+end
+local thoughts = {}
+thoughts[#thoughts + 1] = string.format("Quan sát: Lv %s, Sea %s.", tostring(env.level or "?"), tostring(env.sea or "?"))
+local replies, actions = {}, {}
+local ctx = { thoughts = thoughts }
+for _, c in ipairs(splitClauses(raw)) do
+local ok, r = pcall(self._clause, self, c.text, env, ctx, c.raw)
+if ok and r then
+if r.reply ~= "" then replies[#replies + 1] = r.reply end
+if r.action then
+if r.action.type == "batch" then
+for _, a in ipairs(r.action.list) do actions[#actions + 1] = a end
+else
+actions[#actions + 1] = r.action
+end
+end
+elseif not ok then
+replies[#replies + 1] = "Lỗi nhỏ: " .. tostring(r)
+end
+end
+if #replies == 0 then replies[1] = "Mình chưa hiểu. Nói 'help'." end
+local action
+if #actions == 1 then action = actions[1] elseif #actions > 1 then action = { type = "batch", list = actions } end
+self:_save()
+return { reply = table.concat(replies, "\n"), action = action, thought = table.concat(thoughts, " ") }
+end
+Brain.Chains = CHAINS
+return Brain
+end)()
+local CHAINS = (BrainLib and type(BrainLib.Chains) == "table") and BrainLib.Chains or {}
+local Agent = {
+Running = false, Goal = "", Steps = 0, Log = {}, Resume = false, Continue = false,
+CommandBusy = false, PilotBusy = false, CommandStartedAt = 0,
+}
+local AllowedRemote = {
+StartQuest = true, AbandonQuest = true, Buso = true,
+ZQuestProgress = true, DressrosaQuestProgress = true,
+TravelDressrosa = true, TravelZou = true, TravelMain = true,
+SetSpawnPoint = true, Alchemist = true, requestEntrance = true,
+}
+---------------- GIAO DIỆN BẢNG AI ----------------
+AIPanel = make("Frame", {
+Name = "AIPanel",
+Size = MusicPanel.Size,
+Position = MusicPanel.Position,
+BackgroundColor3 = Colors.Background,
+BackgroundTransparency = 0.38,
+BorderSizePixel = 0,
+ClipsDescendants = true,
+Visible = false,
+}, Gui)
+round(AIPanel, 12)
+table.insert(State.AvoidFrames, AIPanel)
+neonBorder(AIPanel, 2, 4.2)
+make("UIGradient", {
+Color = ColorSequence.new(Color3.fromRGB(2, 5, 12), Color3.fromRGB(5, 22, 52)),
+Rotation = 90,
+}, AIPanel)
+local AITop = make("Frame", {
+Size = UDim2.new(1, 0, 0, 28),
+BackgroundColor3 = Colors.Panel,
+BackgroundTransparency = 0.55,
+BorderSizePixel = 0,
+}, AIPanel)
+local AITitle = make("TextLabel", {
+Position = UDim2.fromOffset(12, 0),
+Size = UDim2.new(1, -80, 1, 0),
+BackgroundTransparency = 1,
+Text = "✧  H-HUB AI · BRAIN v3.1 OFFLINE  ·  kéo để di chuyển",
+TextColor3 = Colors.Accent,
+Font = Enum.Font.GothamBold,
+TextSize = 11,
+TextXAlignment = Enum.TextXAlignment.Left,
+}, AITop)
+trackNeon(AITitle)
+local AISwap = make("TextButton", {
+Text = "♪",
+Size = UDim2.fromOffset(26, 20),
+Position = UDim2.new(1, -58, 0, 4),
+BackgroundColor3 = Colors.Blue,
+BackgroundTransparency = 0.35,
+TextColor3 = Colors.Text,
+Font = Enum.Font.GothamBold,
+TextSize = 12,
+BorderSizePixel = 0,
+}, AITop)
+round(AISwap, 5)
+local AIClose = make("TextButton", {
+Text = "X",
+Size = UDim2.fromOffset(22, 20),
+Position = UDim2.new(1, -28, 0, 4),
+BackgroundColor3 = Color3.fromRGB(190, 50, 70),
+BackgroundTransparency = 0.35,
+TextColor3 = Colors.Text,
+Font = Enum.Font.GothamBold,
+TextSize = 12,
+BorderSizePixel = 0,
+}, AITop)
+round(AIClose, 5)
+makeDraggable(AITop, AIPanel)
+local AnswerBox = make("ScrollingFrame", {
+Position = UDim2.fromOffset(10, 34),
+Size = UDim2.new(1, -20, 0, 86),
+BackgroundColor3 = Colors.Panel,
+BackgroundTransparency = 0.55,
+BorderSizePixel = 0,
+ScrollBarThickness = 3,
+ScrollBarImageColor3 = Colors.Accent,
+CanvasSize = UDim2.new(),
+AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, AIPanel)
+round(AnswerBox, 8)
+local AnswerLabel = make("TextLabel", {
+Position = UDim2.fromOffset(6, 4),
+Size = UDim2.new(1, -12, 0, 0),
+AutomaticSize = Enum.AutomaticSize.Y,
+BackgroundTransparency = 1,
+Text = "AI Brain v3.1 (offline) sẵn sàng. Nói 'help' để xem lệnh.",
+TextColor3 = Colors.Text,
+Font = Enum.Font.Gotham,
+TextSize = 11,
+TextWrapped = true,
+TextXAlignment = Enum.TextXAlignment.Left,
+TextYAlignment = Enum.TextYAlignment.Top,
+}, AnswerBox)
+local StatusLabel = make("TextLabel", {
+Position = UDim2.fromOffset(12, 188),
+Size = UDim2.new(1, -24, 0, 16),
+BackgroundTransparency = 1,
+Text = "AI: chờ lệnh",
+TextColor3 = Colors.Muted,
+Font = Enum.Font.Gotham,
+TextSize = 10,
+TextXAlignment = Enum.TextXAlignment.Left,
+TextTruncate = Enum.TextTruncate.AtEnd,
+}, AIPanel)
+local function setAnswer(text)
+AnswerLabel.Text = tostring(text)
+AnswerBox.CanvasPosition = Vector2.new(0, 0)
+end
+local function setStatus(text)
+StatusLabel.Text = tostring(text)
+end
+local function panelBox(y, placeholder, widthOffset, onEnter)
+local box = make("TextBox", {
+Position = UDim2.fromOffset(10, y),
+Size = UDim2.new(1, widthOffset, 0, 24),
+BackgroundColor3 = Colors.Background,
+BackgroundTransparency = 0.3,
+Text = "",
+PlaceholderText = placeholder,
+PlaceholderColor3 = Colors.Muted,
+TextColor3 = Colors.Text,
+Font = Enum.Font.Gotham,
+TextSize = 11,
+ClearTextOnFocus = false,
+TextXAlignment = Enum.TextXAlignment.Left,
+TextTruncate = Enum.TextTruncate.AtEnd,
+BorderSizePixel = 0,
+}, AIPanel)
+round(box, 6)
+stroke(box, Colors.Accent, 1, 0.55)
+box.FocusLost:Connect(function(enterPressed)
+if enterPressed and box.Text ~= "" then
+onEnter(box)
+end
+end)
+return box
+end
+local Brain, BrainErr
+do
+local okNew, inst = pcall(BrainLib.new, {
+Name = "H-HUB AI",
+FileName = "HHubAI_BF_" .. LocalPlayer.Name:lower():gsub("[^%w_%-]", "_") .. ".json",
+})
+if okNew then Brain = inst else BrainErr = tostring(inst) end
+end
+local FeatureDefs = {
+{ "AutoFarm", "toggle", "Auto Farm", { "auto farm", "farm", "cay level", "cay" } },
+{ "AutoQuest", "toggle", "Auto Quest", { "auto quest", "tu nhan nhiem vu" } },
+{ "BringMob", "toggle", "Bring Mob", { "bring mob", "gom quai", "keo quai" } },
+{ "AutoHaki", "toggle", "Auto Haki", { "auto haki", "haki", "buso" } },
+{ "AutoKen", "toggle", "Auto Ken", { "auto ken", "ken", "haki quan sat" } },
+{ "AutoStats", "toggle", "Auto Cộng Điểm", { "auto cong diem", "cong diem" } },
+{ "AutoSkill", "toggle", "Auto Skill", { "auto skill", "skill" } },
+{ "AutoSea", "toggle", "Auto Sea", { "auto sea", "qua sea tu dong" } },
+{ "AutoHop", "toggle", "Auto Hop", { "auto hop", "server hop" } },
+{ "AutoChest", "toggle", "Auto Rương", { "auto ruong", "nhat ruong" } },
+{ "AutoFruit", "toggle", "Auto Nhặt Trái", { "auto trai", "nhat trai" } },
+{ "AutoStore", "toggle", "Auto Cất Trái", { "auto cat trai", "cat trai" } },
+{ "FruitESP", "toggle", "Fruit ESP", { "fruit esp", "esp trai" } },
+{ "FullBright", "toggle", "Fullbright", { "fullbright", "sang man hinh" } },
+{ "LowEffects", "toggle", "Giảm Hiệu Ứng", { "giam hieu ung", "low effects" } },
+{ "FixBlackScreen", "toggle", "Fix Màn Hình Đen", { "fix man hinh den" } },
+{ "MobHighlight", "toggle", "Highlight Quái", { "highlight quai" } },
+{ "AutoPumpkin", "toggle", "Auto Bí Ngô", { "auto bi ngo", "bi ngo" } },
+{ "AutoRejoin", "toggle", "Auto Rejoin", { "auto rejoin" } },
+{ "MultiHit", "toggle", "Multi-Hit", { "multi hit", "danh nhieu muc tieu" } },
+{ "AutoRecoverHit", "toggle", "Tự Phục Hồi Đánh", { "tu phuc hoi danh" } },
+{ "AutoEquip", "toggle", "Auto Equip", { "auto equip", "tu cam vu khi" } },
+{ "TeleSmart", "toggle", "Tele Thông Minh", { "tele thong minh", "tele" } },
+{ "TeleRespawn", "toggle", "Tele: Chết Hồi Sinh", { "tele chet hoi sinh" } },
+{ "TeleEntrance", "toggle", "Tele: Cổng Game", { "tele cong game" } },
+{ "TeleAutoSpawn", "toggle", "Tele: Tự Đặt Hồi Sinh", { "tu dat hoi sinh" } },
+{ "TeleOnQuestChange", "toggle", "Tele khi đổi quest", { "tele khi doi quest" } },
+{ "AutoElite", "toggle", "Auto Elite Hunter", { "auto elite", "elite hunter" } },
+{ "AutoBossList", "toggle", "Auto Săn Boss", { "auto boss", "san boss" } },
+{ "TeleSafeY", "value", "Độ Cao Tele", { "do cao tele" }, 150, 1500 },
+{ "TweenSpeed", "value", "Tốc Độ Bay", { "toc do bay" }, 100, 400 },
+{ "HitRange", "value", "Tầm Đánh", { "tam danh" }, 30, 200 },
+{ "BringRadius", "value", "Bán Kính Gom", { "ban kinh gom" }, 50, 600 },
+{ "HitboxSize", "value", "Hitbox Quái", { "hitbox" }, 10, 80 },
+{ "SafeHP", "value", "Máu An Toàn", { "mau an toan" }, 0, 60 },
+{ "TargetLevel", "value", "Level Mục Tiêu", { "level muc tieu" }, 0, 3000 },
+{ "FarmHeightLate", "value", "Độ Cao Farm", { "do cao farm" }, 5, 60 },
+{ "TeleThreshold", "value", "Ngưỡng Tele (stud)", { "nguong tele" }, 300, 5000 },
+}
+if Brain then
+for _, d in ipairs(FeatureDefs) do
+Brain:AddFeature(d[1], d[4], { kind = d[2], label = d[3], min = d[5], max = d[6] })
+end
+end
+-- AI READ-ONLY GUARD
+local ToggleSpecial = {}
+local CommandRun = {}
+local function setFeature(key, value)
+return false, "AI Advisor Only: người chơi phải tự thao tác trên giao diện."
+end
+---------------- QUAN SÁT ----------------
+local KnownMobs = {}
+do
+local seen = {}
+for _, e in ipairs(FallbackQuests) do
+if not seen[e[2]] then
+seen[e[2]] = true
+KnownMobs[#KnownMobs + 1] = { name = e[2] }
+end
+end
+end
+local function allIslandNames()
+local out = {}
+for s = 1, 3 do
+for _, island in ipairs(Islands[s]) do
+out[#out + 1] = island.name
+end
+end
+return out
+end
+local function findNearest(name)
+local root = getRoot(getCharacter())
+local character = getCharacter()
+if not root then return nil end
+local wanted, best, bestD = name:lower(), nil, math.huge
+for _, obj in ipairs(Workspace:GetDescendants()) do
+if (obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool"))
+and obj.Name:lower():find(wanted, 1, true)
+and not (character and obj:IsDescendantOf(character)) then
+local pos = objPos(obj)
+if not pos and obj:IsA("Tool") then
+local h = obj:FindFirstChild("Handle")
+pos = h and h.Position
+end
+if pos then
+local d = (pos - root.Position).Magnitude
+if d < bestD then best, bestD = { obj = obj, pos = pos }, d end
+end
+end
+end
+return best
+end
+local function observe()
+local root, hum = getRoot(getCharacter()), getHumanoid()
+local env = {
+enemies = {}, npcs = {}, prompts = {}, fruits = {}, knownMobs = KnownMobs,
+level = getLevel(), sea = getSea(), tool = getEquippedToolName(),
+chests = State.ChestCount or 0, questUI = questText() or "không có",
+islands = allIslandNames(), targetLevel = Config.TargetLevel,
+tele = Tele.Status, spawnName = Tele.SpawnName, kills = State.TotalKills,
+}
+local okS, _, _, perHour, eta = pcall(sessionSummary)
+if okS then
+env.perHour = string.format("%.1f", perHour or 0)
+env.eta = eta
+end
+local q = State.Quest or currentQuest()
+if q then env.quest = { quest = q.quest, idx = q.idx, mob = q.mob, count = q.count } end
+env.cfg = {}
+for _, d in ipairs(FeatureDefs) do
+if Config[d[1]] ~= nil then env.cfg[d[1]] = Config[d[1]] end
+end
+env.agent = Agent.Running
+env.status = State.Status
+if not root or not hum then return env end
+env.hp, env.hpMax = math.floor(hum.Health), math.floor(hum.MaxHealth)
+env.pos = { x = math.floor(root.Position.X), y = math.floor(root.Position.Y), z = math.floor(root.Position.Z) }
+local isl = nearestIsland(root.Position)
+env.island = isl and isl.name or nil
+local list = scanEnemies(nil)
+for i = 1, math.min(12, #list) do
+env.enemies[i] = { name = list[i].Name, dist = math.floor(list[i].Distance), hp = math.floor(list[i].Health) }
+end
+local npcFolder = Workspace:FindFirstChild("NPCs")
+if npcFolder then
+for _, n in ipairs(npcFolder:GetChildren()) do
+local p = objPos(n)
+if p and #env.npcs < 12 then
+local d = (p - root.Position).Magnitude
+if d < 600 then env.npcs[#env.npcs + 1] = { name = n.Name, dist = math.floor(d) } end
+end
+end
+table.sort(env.npcs, function(a, b) return a.dist < b.dist end)
+end
+for _, d in ipairs(Workspace:GetDescendants()) do
+if #env.prompts >= 8 then break end
+if d:IsA("ProximityPrompt") and d.Parent and d.Parent:IsA("BasePart") then
+local dist = (d.Parent.Position - root.Position).Magnitude
+if dist < 120 then
+env.prompts[#env.prompts + 1] = { name = d.Parent.Name, action = d.ActionText, dist = math.floor(dist) }
+end
+end
+end
+local character = getCharacter()
+for _, obj in ipairs(Workspace:GetChildren()) do
+if (obj:IsA("Tool") or obj:IsA("Model")) and obj.Name:find("Fruit")
+and not (character and obj:IsDescendantOf(character)) then
+local p = objPos(obj)
+if not p and obj:IsA("Tool") then
+local h = obj:FindFirstChild("Handle")
+p = h and h.Position
+end
+if p then
+env.fruits[#env.fruits + 1] = { name = obj.Name, dist = math.floor((p - root.Position).Magnitude) }
+end
+end
+end
+table.sort(env.fruits, function(a, b) return a.dist < b.dist end)
+return env
+end
+---------------- HÀNH ĐỘNG (WHITELIST) ----------------
+local Actions = {}
+local function agentCond() return Agent.Running and State.Running end
+function Actions.fly_to(a)
+local root = getRoot(getCharacter())
+if not root then return "chưa spawn" end
+Tele.travel(CFrame.new(a.x, a.y, a.z), agentCond)
+return "đã tới toạ độ"
+end
+function Actions.fly_to_object(a)
+local root = getRoot(getCharacter())
+local f = findNearest(tostring(a.name))
+if not root or not f then return "không tìm thấy " .. tostring(a.name) end
+Tele.travel(CFrame.new(f.pos + Vector3.new(0, 3, 0)), agentCond)
+return "đã tới " .. tostring(a.name)
+end
+function Actions.tele_island(a)
+local ok, message = Tele.goIsland(tostring(a.name))
+return ok and ("đã xác nhận hồi sinh tại " .. tostring(a.name)) or tostring(message or ("không thể tele tới " .. tostring(a.name)))
+end
+function Actions.set_spawn()
+local ok = Tele.setSpawn()
+return ok and ("đã đặt hồi sinh: " .. Tele.SpawnName) or "đặt hồi sinh thất bại"
+end
+function Actions.respawn()
+if not Tele.SpawnPos then return "chưa có điểm hồi sinh đã đặt" end
+return Tele.respawn() and "đã hồi sinh" or "hồi sinh thất bại"
+end
+function Actions.ensure_sea(a)
+local want = tonumber(a.sea) or 1
+if getSea() == want then return "đang ở Sea " .. want end
+return "ABORT: cần ở Sea " .. want
+end
+function Actions.set_config(a)
+return "GỢI Ý: đặt " .. tostring(a.feature) .. " = " .. tostring(a.value) .. ". AI không thay đổi cấu hình."
+end
+function Actions.manual(a)
+Agent.Continue = false
+setAnswer(tostring(a.text) .. "\n→ Làm xong gõ 'tiếp tục'.")
+setStatus("AI: chờ bạn làm tay...")
+local deadline = os.clock() + 1200
+while Agent.Running and State.Running and not Agent.Continue and os.clock() < deadline do
+task.wait(0.5)
+end
+if not Agent.Running then return "đã huỷ" end
+if not Agent.Continue then return "ABORT: quá thời gian chờ" end
+Agent.Continue = false
+return "bạn đã xác nhận"
+end
+function Actions.pickup(a)
+local root = getRoot(getCharacter())
+local f = findNearest(tostring(a.name))
+if not root or not f then return "không thấy " .. tostring(a.name) end
+Tele.travel(CFrame.new(f.pos + Vector3.new(0, 3, 0)), agentCond)
+root = getRoot(getCharacter()) or root
+local part = f.obj:IsA("BasePart") and f.obj or f.obj:FindFirstChildWhichIsA("BasePart", true)
+if part and firetouchinterest then
+firetouchinterest(root, part, 0)
+firetouchinterest(root, part, 1)
+end
+return "đã thử nhặt " .. tostring(a.name)
+end
+function Actions.use_prompt(a)
+local root = getRoot(getCharacter())
+if not root then return "chưa spawn" end
+local wanted = tostring(a.name):lower()
+for _, d in ipairs(Workspace:GetDescendants()) do
+if d:IsA("ProximityPrompt") and d.Parent and d.Parent:IsA("BasePart")
+and d.Parent.Name:lower():find(wanted, 1, true) then
+Tele.travel(d.Parent.CFrame + Vector3.new(0, 3, 0), agentCond)
+if fireproximityprompt then
+fireproximityprompt(d)
+return "đã kích hoạt prompt"
+end
+return "executor không có fireproximityprompt"
+end
+end
+return "không thấy prompt " .. tostring(a.name)
+end
+function Actions.kill_mob(a)
+local need, kills, target = tonumber(a.count) or 1, 0, nil
+local deadline = os.clock() + (tonumber(a.timeout) or 40)
+local name = tostring(a.name)
+while Agent.Running and State.Running and os.clock() < deadline and kills < need do
+local root = getRoot(getCharacter())
+if not root then task.wait(1); continue end
+local hum = target and target:FindFirstChildOfClass("Humanoid")
+if not target or not target.Parent or not hum or hum.Health <= 0 then
+if target then kills += 1 end
+target = nil
+if kills >= need then break end
+local list = scanEnemies(name)
+target = list[1] and list[1].Model
+if not target then
+local sp = findSpawnPos(name)
+if sp then Tele.travel(CFrame.new(sp + Vector3.new(0, currentHeight(), 0)), agentCond) end
+task.wait(0.8)
+end
+end
+local part = target and target:FindFirstChild("HumanoidRootPart")
+if part then
+State.BossTarget = target
+State.LastEngageAt = os.clock()
+if Config.AutoEquip then equipWeapon() end
+if Config.AutoHaki then ensureHaki() end
+local above = part.Position + Vector3.new(0, currentHeight(), 0)
+if (root.Position - above).Magnitude > 120 then
+Tele.travel(CFrame.lookAt(above, part.Position), agentCond)
+root = getRoot(getCharacter()) or root
+end
+root.CFrame = CFrame.lookAt(above, part.Position)
+root.AssemblyLinearVelocity = Vector3.zero
+attackMobs()
+end
+task.wait(0.1)
+end
+State.BossTarget = nil
+return string.format("hạ %d/%d con %s", kills, need, name)
+end
+-- PILOT THUYỀN
+local function findPlayerBoat()
+local char = getCharacter()
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+local charRoot = getRoot(char)
+local candidates = {}
+local seen = {}
+for _, obj in ipairs(Workspace:GetDescendants()) do
+if obj:IsA("VehicleSeat") then
+local model = obj:FindFirstAncestorOfClass("Model")
+if model and not seen[model] then
+seen[model] = true
+local ownerMatch = false
+for _, key in ipairs({ "Owner", "OwnerName", "Creator", "PlayerName" }) do
+local value = model:GetAttribute(key) or model:FindFirstChild(key)
+if typeof(value) == "Instance" and value:IsA("ValueBase") then value = value.Value end
+if value ~= nil and (tostring(value) == LocalPlayer.Name or tostring(value) == tostring(LocalPlayer.UserId)) then
+ownerMatch = true
+end
+end
+local occupiedByMe = hum and obj.Occupant == hum
+local primary = model.PrimaryPart or obj
+local distance = charRoot and (primary.Position - charRoot.Position).Magnitude or math.huge
+if occupiedByMe or ownerMatch or (distance < 260 and (model.Name:lower():find("boat") or model.Name:lower():find("ship"))) then
+table.insert(candidates, { model = model, seat = obj, root = primary, score = (occupiedByMe and -100000 or 0) + (ownerMatch and -50000 or 0) + distance })
+end
+end
+end
+end
+table.sort(candidates, function(a, b) return a.score < b.score end)
+return candidates[1]
+end
+local function readSeaDangerLevel()
+local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+if not gui then return nil end
+for _, obj in ipairs(gui:GetDescendants()) do
+if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+local t = tostring(obj.Text or "")
+local n = t:match("[Dd]anger%s*[Ll]evel%s*[:%-]?%s*([0-6])")
+or t:match("[Ss]ea%s*[Dd]anger%s*[:%-]?%s*([0-6])")
+if n then return tonumber(n) end
+end
+end
+return nil
+end
+local function clearBoatThrust(boatRoot)
+if not boatRoot then return end
+for _, name in ipairs({ "HHubSeaThrust", "HHubSeaGyro" }) do
+local mover = boatRoot:FindFirstChild(name)
+if mover then mover:Destroy() end
+end
+end
+local function setBoatThrust(boatRoot, direction, speed, cruiseY)
+if not boatRoot or not boatRoot.Parent then return false end
+local dir = Vector3.new(direction.X, 0, direction.Z)
+if dir.Magnitude < 0.01 then return false end
+dir = dir.Unit
+local velocity = boatRoot:FindFirstChild("HHubSeaThrust")
+if not velocity then
+velocity = Instance.new("BodyVelocity")
+velocity.Name = "HHubSeaThrust"
+velocity.MaxForce = Vector3.new(1e7, 1e7, 1e7)
+velocity.P = 25000
+velocity.Parent = boatRoot
+end
+local gyro = boatRoot:FindFirstChild("HHubSeaGyro")
+if not gyro then
+gyro = Instance.new("BodyGyro")
+gyro.Name = "HHubSeaGyro"
+gyro.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
+gyro.P = 18000
+gyro.D = 900
+gyro.Parent = boatRoot
+end
+local targetY = tonumber(cruiseY) or math.max(boatRoot.Position.Y, 8)
+velocity.Velocity = dir * speed + Vector3.new(0, math.clamp((targetY - boatRoot.Position.Y) * 2, -22, 22), 0)
+gyro.CFrame = CFrame.lookAt(boatRoot.Position, boatRoot.Position + dir)
+return true
+end
+State.SeaCombatMode = State.SeaCombatMode or "FruitM1"
+local function seaEquip(kind)
+Config.Weapon = kind
+return equipWeapon()
+end
+local function seaPressSkill(key)
+local code = ({ Z = Enum.KeyCode.Z, X = Enum.KeyCode.X, C = Enum.KeyCode.C, V = Enum.KeyCode.V })[key]
+if not code then return end
+pcall(function()
+VirtualInputManager:SendKeyEvent(true, code, false, game)
+task.wait(0.045)
+VirtualInputManager:SendKeyEvent(false, code, false, game)
+end)
+end
+local function seaCombatTick()
+local mode = State.SeaCombatMode or "FruitM1"
+if mode == "FruitM1" then
+local ok = seaEquip("Blox Fruit")
+if ok then
+activateTool()
+screenClick()
+for _, key in ipairs({ "Z", "X", "C", "V" }) do
+if not Agent.Running or not State.Running then break end
+seaPressSkill(key)
+task.wait(0.14)
+end
+else
+setStatus("Sea Event: không tìm thấy trái trong hotbar.")
+task.wait(0.25)
+end
+else
+for _, kind in ipairs({ "Melee", "Gun", "Sword", "Blox Fruit" }) do
+if not Agent.Running or not State.Running then break end
+local ok = seaEquip(kind)
+if ok then
+if kind == "Blox Fruit" then
+for _, key in ipairs({ "Z", "X", "C", "V" }) do
+if not Agent.Running or not State.Running then break end
+seaPressSkill(key)
+task.wait(0.11)
+end
+else
+activateTool()
+screenClick()
+task.wait(0.16)
+end
+end
+end
+end
+end
+local function jumpOutOfBoat()
+local character = getCharacter()
+local hum = character and character:FindFirstChildOfClass("Humanoid")
+if not hum then return end
+if hum.Sit or hum.SeatPart then
+pcall(function()
+hum.Sit = false
+hum.Jump = true
+hum:ChangeState(Enum.HumanoidStateType.Jumping)
+end)
+task.wait(0.28)
+if hum.SeatPart then
+pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+task.wait(0.18)
+end
+else
+pcall(function()
+hum.Jump = true
+hum:ChangeState(Enum.HumanoidStateType.Jumping)
+end)
+task.wait(0.12)
+end
+end
+local SeaHuntModes = {
+SeaBeast = Config.SeaModeSeaBeast == true,
+Terrorshark = Config.SeaModeTerrorshark == true,
+Piranha = Config.SeaModePiranha == true,
+LeviathanIsland = Config.SeaModeLeviathanIsland == true,
+Leviathan = Config.SeaModeLeviathan == true,
+LeviathanSummon = Config.SeaModeLeviathanSummon == true,
+Volcano = Config.SeaModeVolcano == true,
+GhostShip = Config.SeaModeGhostShip == true,
+PirateShip = Config.SeaModePirateShip == true,
+}
+local SeaPatrolConfig = {
+Unlimited = Config.SeaPatrolUnlimited ~= false,
+Regions = {
+[1] = Config.SeaRegion1 ~= false, [2] = Config.SeaRegion2 ~= false,
+[3] = Config.SeaRegion3 ~= false, [4] = Config.SeaRegion4 ~= false,
+[5] = Config.SeaRegion5 ~= false, [6] = Config.SeaRegion6 ~= false,
+},
+Speed = math.clamp(tonumber(Config.SeaPatrolSpeed) or 120, 20, 500),
+AvoidHeight = 110, AvoidRadius = 450, ClearRadius = 650,
+}
+local SeaModeConfigKeys = {
+SeaBeast = "SeaModeSeaBeast", Terrorshark = "SeaModeTerrorshark", Piranha = "SeaModePiranha",
+LeviathanIsland = "SeaModeLeviathanIsland", Leviathan = "SeaModeLeviathan",
+LeviathanSummon = "SeaModeLeviathanSummon", Volcano = "SeaModeVolcano",
+GhostShip = "SeaModeGhostShip", PirateShip = "SeaModePirateShip",
+}
+if not SeaHuntModes.Leviathan then SeaHuntModes.LeviathanSummon = false end
+local function saveSeaSettings()
+if not SeaHuntModes.Leviathan then SeaHuntModes.LeviathanSummon = false end
+for mode, key in pairs(SeaModeConfigKeys) do Config[key] = SeaHuntModes[mode] == true end
+Config.SeaPatrolUnlimited = SeaPatrolConfig.Unlimited == true
+Config.SeaPatrolSpeed = SeaPatrolConfig.Speed
+for i = 1, 6 do Config["SeaRegion" .. tostring(i)] = SeaPatrolConfig.Regions[i] == true end
+saveSoon()
+end
+local function setSeaMode(mode, enabled)
+if SeaModeConfigKeys[mode] then
+SeaHuntModes[mode] = enabled == true
+if mode == "Leviathan" and not SeaHuntModes.Leviathan then
+SeaHuntModes.LeviathanSummon = false
+end
+if mode == "LeviathanSummon" and not SeaHuntModes.Leviathan then
+SeaHuntModes.LeviathanSummon = false
+end
+saveSeaSettings()
+end
+end
+local function classifySeaEvent(name)
+local n = tostring(name or ""):lower():gsub("[%s_%-]", "")
+if n:find("seabeast", 1, true) then return "SeaBeast" end
+if n:find("terrorshark", 1, true) then return "Terrorshark" end
+if n:find("piranha", 1, true) then return "Piranha" end
+if n:find("leviathanisland", 1, true) or n:find("frozendimension", 1, true) then return "LeviathanIsland" end
+if n:find("leviathan", 1, true) then return "Leviathan" end
+if n:find("volcano", 1, true) or n:find("prehistoric", 1, true) then return "Volcano" end
+if n:find("ghostship", 1, true) then return "GhostShip" end
+if n:find("pirateship", 1, true) or n:find("brigade", 1, true) then return "PirateShip" end
+return nil
+end
+local function seaEventEnabled(kind)
+return kind ~= nil and SeaHuntModes[kind] == true
+end
+local function findNearbyUnselectedSeaEvent(position, radius)
+local nearest, nearestD
+for _, folderName in ipairs({"SeaBeasts", "Enemies", "Map"}) do
+local folder = Workspace:FindFirstChild(folderName)
+if folder then
+for _, obj in ipairs(folder:GetDescendants()) do
+if obj:IsA("Model") then
+local kind = classifySeaEvent(obj.Name)
+if kind and not seaEventEnabled(kind) then
+local part = obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+if part then
+local d = (part.Position - position).Magnitude
+if d <= radius and (not nearestD or d < nearestD) then
+nearest, nearestD = {model=obj, part=part, kind=kind}, d
+end
+end
+end
+end
+end
+end
+end
+return nearest, nearestD
+end
+function Actions.hunt_sea(a)
+local originalWeapon = Config.Weapon
+local deadline = os.clock() + (tonumber(a.seconds) or 180)
+local hunted, lastTarget = 0, nil
+local boatInfo = findPlayerBoat()
+local boatRoot = boatInfo and boatInfo.root
+local boatCruiseY = boatRoot and (boatRoot.Position.Y + 9) or nil
+local savedCruiseY = boatCruiseY
+local avoidingEvent = false
+local lastAvoidScan = 0
+local cachedUnselectedEvent = nil
+local initialLook = boatRoot and Vector3.new(boatRoot.CFrame.LookVector.X, 0, boatRoot.CFrame.LookVector.Z) or Vector3.new(1, 0, 0)
+local boatDirection = initialLook.Magnitude > 0.01 and initialLook.Unit or Vector3.new(1, 0, 0)
+local function nextSelectedZone(current)
+local selected = {}
+for i = 1, 6 do if SeaPatrolConfig.Regions[i] then selected[#selected + 1] = i end end
+if #selected == 0 then return nil end
+for i, value in ipairs(selected) do if value == current then return selected[i % #selected + 1] end end
+return selected[1]
+end
+local zone = nextSelectedZone(0) or 1
+local zoneHoldUntil = 0
+local zoneStartedAt = os.clock()
+local lastZoneCheck = 0
+jumpOutOfBoat()
+local function isWanted(n)
+local kind = classifySeaEvent(n)
+return seaEventEnabled(kind) and kind ~= "LeviathanIsland" and kind ~= "Volcano"
+end
+while Agent.Running and State.Running and os.clock() < deadline do
+local root = getRoot(getCharacter())
+if not root then task.wait(1); continue end
+if boatRoot and boatRoot.Parent and not lastTarget then
+if os.clock() - lastAvoidScan >= 0.8 then
+lastAvoidScan = os.clock()
+cachedUnselectedEvent = findNearbyUnselectedSeaEvent(boatRoot.Position, SeaPatrolConfig.AvoidRadius)
+end
+local unselectedEvent = cachedUnselectedEvent
+if unselectedEvent then
+if not avoidingEvent then
+savedCruiseY = boatCruiseY or (boatRoot.Position.Y + 9)
+avoidingEvent = true
+setStatus("Né sự kiện chưa chọn: " .. tostring(unselectedEvent.kind))
+end
+boatCruiseY = savedCruiseY + SeaPatrolConfig.AvoidHeight
+elseif avoidingEvent then
+local clearEvent = findNearbyUnselectedSeaEvent(boatRoot.Position, SeaPatrolConfig.ClearRadius)
+if not clearEvent then
+avoidingEvent = false
+cachedUnselectedEvent = nil
+boatCruiseY = savedCruiseY
+setStatus("Đã vượt vùng sự kiện")
+end
+end
+local selectedSpeed = math.clamp(tonumber(SeaPatrolConfig.Speed) or 120, 20, 500)
+setBoatThrust(boatRoot, boatDirection, selectedSpeed, boatCruiseY)
+if os.clock() - lastZoneCheck >= 3 then
+lastZoneCheck = os.clock()
+local observed = readSeaDangerLevel()
+if observed and observed >= zone then
+if zoneHoldUntil == 0 then
+zoneHoldUntil = os.clock() + 28
+setStatus(string.format("Sea 3: đã vào Danger %d", observed))
+elseif os.clock() >= zoneHoldUntil then
+local nextZone = nextSelectedZone(zone)
+if not nextZone then setStatus("Chưa chọn vùng biển nào"); task.wait(1); continue end
+if not SeaPatrolConfig.Unlimited and nextZone <= zone then break end
+zone = nextZone
+local angle = math.rad(55)
+boatDirection = Vector3.new(
+boatDirection.X * math.cos(angle) - boatDirection.Z * math.sin(angle),
+0,
+boatDirection.X * math.sin(angle) + boatDirection.Z * math.cos(angle)
+).Unit
+zoneHoldUntil = 0
+zoneStartedAt = os.clock()
+setStatus(string.format("Sea 3: chuyển hướng sang Danger %d", zone))
+end
+elseif not observed and zoneHoldUntil == 0 then
+setStatus(string.format("Sea 3: đẩy thuyền qua cung biển %d", zone))
+if os.clock() - zoneStartedAt >= 32 then
+local nextZone = nextSelectedZone(zone)
+if not nextZone then setStatus("Chưa chọn vùng biển nào"); task.wait(1); continue end
+if not SeaPatrolConfig.Unlimited and nextZone <= zone then break end
+zone = nextZone
+local angle = math.rad(55)
+boatDirection = Vector3.new(
+boatDirection.X * math.cos(angle) - boatDirection.Z * math.sin(angle),
+0,
+boatDirection.X * math.sin(angle) + boatDirection.Z * math.cos(angle)
+).Unit
+zoneStartedAt = os.clock()
+setStatus(string.format("Sea 3: đổi hướng sang cung %d", zone))
+end
+end
+end
+end
+local best, bestD
+local scannedModels = {}
+for _, folderName in ipairs({ "SeaBeasts", "Enemies", "Map" }) do
+local folder = Workspace:FindFirstChild(folderName)
+if folder then
+for _, m in ipairs(folder:GetDescendants()) do
+if m:IsA("Model") and not scannedModels[m] and isWanted(m.Name) then
+scannedModels[m] = true
+local part = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)
+local hum = m:FindFirstChildOfClass("Humanoid")
+if part and (not hum or hum.Health > 0) then
+local d = (part.Position - root.Position).Magnitude
+if not bestD or d < bestD then best, bestD = { model = m, part = part }, d end
+end
+end
+end
+end
+end
+if best then
+if boatRoot then clearBoatThrust(boatRoot) end
+if best.model ~= lastTarget then lastTarget = best.model; hunted += 1 end
+State.BossTarget = best.model
+State.LastEngageAt = os.clock()
+if Config.AutoEquip then equipWeapon() end
+if Config.AutoHaki then ensureHaki() end
+setStatus("AI: săn " .. best.model.Name .. " (" .. math.floor(bestD) .. " stud)")
+local above = best.part.Position + Vector3.new(0, 20, 0)
+if (root.Position - above).Magnitude > 60 then
+flyTo(root, CFrame.lookAt(above, best.part.Position), agentCond)
+else
+root.CFrame = CFrame.lookAt(above, best.part.Position)
+root.AssemblyLinearVelocity = Vector3.zero
+end
+attackMobs()
+task.wait(0.1)
+else
+lastTarget = nil
+State.BossTarget = nil
+if not boatRoot or not boatRoot.Parent then
+boatInfo = findPlayerBoat()
+boatRoot = boatInfo and boatInfo.root
+boatCruiseY = boatRoot and (boatRoot.Position.Y + 9) or nil
+savedCruiseY = boatCruiseY
+avoidingEvent = false
+cachedUnselectedEvent = nil
+lastAvoidScan = 0
+if boatRoot then
+local look = Vector3.new(boatRoot.CFrame.LookVector.X, 0, boatRoot.CFrame.LookVector.Z)
+boatDirection = look.Magnitude > 0.01 and look.Unit or Vector3.new(1, 0, 0)
+end
+if boatRoot then setStatus("Đã tìm thấy thuyền mới")
+else setStatus("Chưa tìm thấy thuyền. Hãy gọi thuyền.") end
+else
+setStatus("Đang tuần tra; chờ mục tiêu...")
+end
+task.wait(2)
+end
+end
+if boatRoot then clearBoatThrust(boatRoot) end
+Config.Weapon = originalWeapon
+if originalWeapon then pcall(equipWeapon) end
+State.BossTarget = nil
+return "đã săn " .. hunted .. " mục tiêu biển"
+end
+function Actions.farm_for(a)
+local seconds = math.clamp(tonumber(a.seconds) or 120, 10, 3600)
+State.Busy = nil
+if Toggles.AutoFarm then Toggles.AutoFarm.Set(true) else Config.AutoFarm = true end
+local deadline = os.clock() + seconds
+while Agent.Running and State.Running and os.clock() < deadline do
+setStatus(string.format("AI: đang farm (%ds còn lại)", math.floor(deadline - os.clock())))
+task.wait(1)
+end
+if Toggles.AutoFarm then Toggles.AutoFarm.Set(false) else Config.AutoFarm = false end
+State.Busy = "AI Agent"
+return "đã farm " .. seconds .. "s"
+end
+function Actions.farm_to_level(a)
+local target = math.clamp(tonumber(a.level) or 2800, 1, 3000)
+Config.TargetLevel = target
+State.Busy = nil
+if Toggles.AutoFarm then Toggles.AutoFarm.Set(true) else Config.AutoFarm = true end
+while Agent.Running and State.Running and getLevel() < target and Config.AutoFarm do
+setStatus(string.format("AI: cày Lv %d/%d", getLevel(), target))
+task.wait(2)
+end
+local reached = getLevel() >= target
+if Toggles.AutoFarm then Toggles.AutoFarm.Set(false, true) end
+Config.AutoFarm = false
+State.Busy = "AI Agent"
+return reached and ("đạt Lv " .. target) or "dừng giữa chừng"
+end
+function Actions.call_remote(a)
+local args = {}
+for i, v in ipairs(a.args or {}) do
+args[i] = tonumber(v) or v
+end
+local cmd = args[1]
+if type(cmd) ~= "string" or not AllowedRemote[cmd] then
+return "BỊ CHẶN: remote không nằm trong whitelist"
+end
+local commF = getCommF()
+if not commF then return "không có CommF_" end
+local ok, res = pcall(function() return commF:InvokeServer(table.unpack(args)) end)
+return ok and ("kết quả: " .. tostring(res)) or ("lỗi: " .. tostring(res))
+end
+function Actions.wait(a)
+task.wait(math.clamp(tonumber(a.seconds) or 1, 0.2, 60))
+return "đã chờ"
+end
+---------------- ĐIỀU KHIỂN AGENT ----------------
+local function stopAgent(msg, resume)
+Agent.Running = false
+Agent.Continue = false
+State.BossTarget = nil
+State.ClusterPoint = nil
+State.TargetMob = nil
+if State.Busy == "AI Agent" then State.Busy = nil end
+pcall(resetBring)
+pcall(stopMovers)
+if resume and Agent.Resume and Toggles.AutoFarm then
+Agent.Resume = false
+Toggles.AutoFarm.Set(true)
+end
+Agent.Resume = false
+setAnswer(msg or "AI đã dừng.")
+setStatus("AI: chờ lệnh")
+end
+local function classifyPlanResult(step, result)
+local raw = tostring(result or "")
+local msg = raw:lower()
+if msg:sub(1, 6) == "abort:" then return false, raw end
+if step and step.tool == "kill_mob" then
+local done, total = msg:match("hạ%s*(%d+)%s*/%s*(%d+)")
+if done and total and tonumber(done) < tonumber(total) then
+return false, "Mục tiêu chưa hoàn thành: " .. raw
+end
+end
+local failurePrefixes = {
+"lỗi:", "tool không tồn tại", "không tìm thấy", "không thấy ",
+"chưa spawn", "chưa có ", "đặt hồi sinh thất bại", "hồi sinh thất bại",
+"không thể ", "không xác nhận", "không đủ ", "hết thời gian",
+"đã huỷ", "bị huỷ", "timeout", "thất bại",
+}
+for _, prefix in ipairs(failurePrefixes) do
+if msg:sub(1, #prefix) == prefix then return false, raw end
+end
+if msg:find("không tìm", 1, true) or msg:find("không thấy", 1, true)
+or msg:find("thất bại", 1, true) or msg:find("quá thời gian", 1, true) then
+return false, raw
+end
+return true, raw
+end
+local function startPlan(steps)
+if Agent.Running then
+setAnswer("AI đang chạy tác vụ khác.")
+return false
+end
+if type(steps) ~= "table" or #steps == 0 then
+setAnswer("Kế hoạch rỗng.")
+return false
+end
+if #steps > 60 then
+setAnswer("Kế hoạch quá 60 bước.")
+return false
+end
+for i, step in ipairs(steps) do
+if type(step) ~= "table" or type(step.tool) ~= "string" or type(Actions[step.tool]) ~= "function" then
+setAnswer(string.format("Kế hoạch không hợp lệ tại bước %d.", i))
+return false
+end
+if step.args ~= nil and type(step.args) ~= "table" then
+setAnswer(string.format("Bước %d: args phải là bảng.", i))
+return false
+end
+end
+Agent.Running, Agent.Steps, Agent.Log, Agent.Continue = true, 0, {}, false
+Agent.Resume = Config.AutoFarm and true or false
+Config.AutoFarm, Config.AutoPumpkin = false, false
+if Toggles.AutoFarm then Toggles.AutoFarm.Set(false, true) end
+if Toggles.AutoPumpkin then Toggles.AutoPumpkin.Set(false, true) end
+pcall(resetBring)
+State.Busy = "AI Agent"
+task.spawn(function()
+local completed = 0
+for i, step in ipairs(steps) do
+if not (Agent.Running and State.Running) then return end
+Agent.Steps = i
+setStatus(string.format("AI: bước %d/%d - %s", i, #steps, tostring(step.text or step.tool)))
+local fn = Actions[step.tool]
+local ok, value = pcall(fn, step.args or {})
+local result = ok and tostring(value or "") or ("lỗi: " .. tostring(value))
+local passed, reason = classifyPlanResult(step, result)
+Agent.Log[#Agent.Log + 1] = string.format("#%d %s -> %s", i, tostring(step.text or step.tool), result)
+setAnswer(table.concat(Agent.Log, "\n"))
+if not passed then
+Agent.Log[#Agent.Log + 1] = "⛔ DỪNG: " .. tostring(reason)
+stopAgent("Kế hoạch dừng tại bước " .. i .. "/" .. #steps .. ":\n" .. table.concat(Agent.Log, "\n"), true)
+return
+end
+completed += 1
+task.wait(0.3)
+end
+if Agent.Running then
+stopAgent("Hoàn tất " .. completed .. "/" .. #steps .. " bước:\n" .. table.concat(Agent.Log, "\n"), true)
+end
+end)
+return true
+end
+------------------------------------------------------------------
+-- TAB NHIỆM VỤ / DRACO / SEA EVENTS
+------------------------------------------------------------------
+local pQuests = addTab("Nhiệm vụ", "☷")
+addSection(pQuests, "CHUỖI NHIỆM VỤ CÓ SẴN")
+addInfo(pQuests, "Cách hoạt động", "Chọn chuỗi để chạy từng bước.")
+for _, chain in ipairs(CHAINS) do
+local captured = chain
+addButton(pQuests, "▶  " .. tostring(captured.title), function()
+if Agent.Running or Agent.CommandBusy or Agent.PilotBusy then
+setAnswer("Đang có tác vụ khác.")
+return
+end
+if type(captured.steps) ~= "table" or #captured.steps == 0 then
+setAnswer("Chuỗi này chưa có bước tự động.")
+return
+end
+startPlan(captured.steps)
+end)
+end
+addButton(pQuests, "■  Dừng chuỗi nhiệm vụ", function()
+if Agent.Running then stopAgent("Đã dừng chuỗi.") end
+end, Colors.Off)
+local pDraco = addTab("Draco", "🐉")
+addSection(pDraco, "TIẾN TRÌNH DRACO / DRAGON DOJO")
+addInfo(pDraco, "Lộ trình", "Dragon Talon mastery 500 → Dojo Belt Đen → Dragon Tether → Dragon Egg → Dragon Wizard.")
+for _, wantedId in ipairs({ "dragon_talon", "dojo_belts", "draco_race" }) do
+for _, chain in ipairs(CHAINS) do
+if chain.id == wantedId then
+local captured = chain
+addButton(pDraco, "▶  " .. tostring(captured.title), function()
+if Agent.Running or Agent.CommandBusy or Agent.PilotBusy then
+setAnswer("Đang có tác vụ khác.")
+return
+end
+startPlan(captured.steps)
+end)
+addInfo(pDraco, captured.title, captured.info)
+break
+end
+end
+end
+addInfo(pDraco, "Giới hạn tự động", "Đai theo cooldown, Volcano Event, Dragon Egg do server xác nhận.")
+local pSeaEvents = addTab("Sea Events", "⚓")
+addSection(pSeaEvents, "ĐIỀU PHỐI NHIỀU SỰ KIỆN")
+local function seaModesSummary()
+local active = {}
+if SeaHuntModes.Volcano then active[#active + 1] = "Núi Lửa" end
+if SeaHuntModes.SeaBeast then active[#active + 1] = "Sea Beast" end
+if SeaHuntModes.Terrorshark then active[#active + 1] = "Terrorshark" end
+if SeaHuntModes.Piranha then active[#active + 1] = "Piranha" end
+if SeaHuntModes.LeviathanIsland then active[#active + 1] = "Đảo Leviathan" end
+if SeaHuntModes.Leviathan then active[#active + 1] = "Leviathan" end
+if SeaHuntModes.GhostShip then active[#active + 1] = "Ghost Ship" end
+if SeaHuntModes.PirateShip then active[#active + 1] = "Pirate Ship" end
+if #active == 0 then return "Chưa bật chế độ săn nào." end
+return "Đang chọn: " .. table.concat(active, " + ")
+end
+local function updateSeaModesStatus(message)
+local suffix = SeaHuntModes.LeviathanSummon and " | Cho phép yêu cầu triệu hồi Leviathan" or " | Không tự yêu cầu triệu hồi"
+setAnswer((message or seaModesSummary()) .. suffix)
+end
+addInfo(pSeaEvents, "Chọn nhiều chế độ", "Các công tắc độc lập và được lưu lại.")
+addToggle(pSeaEvents, "Theo dõi Núi Lửa", SeaHuntModes.Volcano, function(v)
+setSeaMode("Volcano", v)
+updateSeaModesStatus()
+end, "SeaHuntVolcano")
+addToggle(pSeaEvents, "Săn Sea Beast", SeaHuntModes.SeaBeast, function(v) setSeaMode("SeaBeast", v); updateSeaModesStatus() end, "SeaHuntSeaBeast")
+addToggle(pSeaEvents, "Săn Terrorshark", SeaHuntModes.Terrorshark, function(v) setSeaMode("Terrorshark", v); updateSeaModesStatus() end, "SeaHuntTerrorshark")
+addToggle(pSeaEvents, "Săn Piranha", SeaHuntModes.Piranha, function(v) setSeaMode("Piranha", v); updateSeaModesStatus() end, "SeaHuntPiranha")
+addToggle(pSeaEvents, "Theo dõi Đảo Leviathan", SeaHuntModes.LeviathanIsland, function(v) setSeaMode("LeviathanIsland", v); updateSeaModesStatus() end, "SeaHuntLeviathanIsland")
+addToggle(pSeaEvents, "Theo dõi Leviathan", SeaHuntModes.Leviathan, function(v) setSeaMode("Leviathan", v); updateSeaModesStatus() end, "SeaHuntLeviathan")
+addToggle(pSeaEvents, "Theo dõi Ghost Ship", SeaHuntModes.GhostShip, function(v) setSeaMode("GhostShip", v); updateSeaModesStatus() end, "SeaHuntGhostShip")
+addToggle(pSeaEvents, "Theo dõi Pirate Ship", SeaHuntModes.PirateShip, function(v) setSeaMode("PirateShip", v); updateSeaModesStatus() end, "SeaHuntPirateShip")
+addToggle(pSeaEvents, "Cho phép yêu cầu triệu hồi Leviathan", SeaHuntModes.LeviathanSummon, function(v)
+setSeaMode("LeviathanSummon", v)
+updateSeaModesStatus(SeaHuntModes.LeviathanSummon and "Đã bật tùy chọn triệu hồi Leviathan" or "Tùy chọn triệu hồi Leviathan đang tắt")
+end, "SeaHuntLeviathanSummon")
+addInfo(pSeaEvents, "Bộ lọc / né sự kiện", "Sự kiện đã bật được đưa vào bộ theo dõi; sự kiện chưa bật được xem là vùng cần né.")
+addButton(pSeaEvents, "⌕ Quét tên sự kiện đang có", function()
+local found, seen = {}, {}
+for _, folderName in ipairs({ "SeaBeasts", "Enemies", "Map" }) do
+local folder = Workspace:FindFirstChild(folderName)
+if folder then
+for _, obj in ipairs(folder:GetDescendants()) do
+if obj:IsA("Model") then
+local kind = classifySeaEvent(obj.Name)
+if kind then
+local key = kind .. " · " .. obj.Name
+if not seen[key] then seen[key] = true; found[#found + 1] = key end
+end
+end
+end
+end
+end
+table.sort(found)
+setAnswer(#found > 0 and ("Đã nhận diện " .. #found .. " Model:\n" .. table.concat(found, "\n")) or "Chưa nhận diện được Model sự kiện.")
+end)
+local patrolStatus = addInfo(pSeaEvents, "Tuyến tuần tra", "Không giới hạn · Vùng 1–6 · Tốc độ: 120")
+local function refreshPatrolStatus()
+local selected = {}
+for i = 1, 6 do
+if SeaPatrolConfig.Regions[i] then selected[#selected + 1] = tostring(i) end
+end
+local regionText = #selected > 0 and table.concat(selected, ",") or "Chưa chọn vùng"
+local modeText = SeaPatrolConfig.Unlimited and "Không giới hạn" or "Theo vùng đã chọn"
+patrolStatus.Text = modeText .. " · Vùng " .. regionText .. " · Tốc độ: " .. tostring(SeaPatrolConfig.Speed)
+end
+addToggle(pSeaEvents, "Tuần tra không giới hạn", SeaPatrolConfig.Unlimited, function(v)
+SeaPatrolConfig.Unlimited = v
+saveSeaSettings()
+refreshPatrolStatus()
+end, "SeaPatrolUnlimited")
+addSection(pSeaEvents, "CHỌN VÙNG BIỂN TUẦN TRA")
+for region = 1, 6 do
+local regionId = region
+addToggle(pSeaEvents, "Cho phép tuần tra vùng biển " .. tostring(regionId), SeaPatrolConfig.Regions[regionId], function(v)
+SeaPatrolConfig.Regions[regionId] = v
+saveSeaSettings()
+refreshPatrolStatus()
+end, "SeaPatrolRegion" .. tostring(regionId))
+end
+addButton(pSeaEvents, "− Giảm tốc độ đặt", function()
+SeaPatrolConfig.Speed = math.max(20, SeaPatrolConfig.Speed - 10)
+saveSeaSettings()
+refreshPatrolStatus()
+end)
+addButton(pSeaEvents, "+ Tăng tốc độ đặt", function()
+SeaPatrolConfig.Speed = math.min(500, SeaPatrolConfig.Speed + 10)
+saveSeaSettings()
+refreshPatrolStatus()
+end)
+addSection(pSeaEvents, "CHẾ ĐỘ ĐÁNH SEA EVENT")
+addButton(pSeaEvents, "⚡ Chế độ 1 · Trái có M1 gây sát thương", function()
+State.SeaCombatMode = "FruitM1"
+setAnswer("Đã chọn chế độ Trái M1.")
+end)
+addButton(pSeaEvents, "🔁 Chế độ 2 · Trái không có M1 gây sát thương", function()
+State.SeaCombatMode = "RotateAll"
+setAnswer("Đã chọn chế độ luân phiên Melee → Gun → Sword → Blox Fruit.")
+end)
+addButton(pSeaEvents, "▶  Săn Sea Event · 5 phút", function()
+if Agent.Running or Agent.CommandBusy or Agent.PilotBusy then
+setAnswer("Đang có tác vụ khác.")
+return
+end
+startPlan({ { tool = "hunt_sea", args = { seconds = 300 }, text = "Quét và săn mục tiêu Sea Event trong 5 phút" } })
+end)
+addButton(pSeaEvents, "▶  Săn Sea Event · 15 phút", function()
+if Agent.Running or Agent.CommandBusy or Agent.PilotBusy then
+setAnswer("Đang có tác vụ khác.")
+return
+end
+startPlan({ { tool = "hunt_sea", args = { seconds = 900 }, text = "Quét và săn mục tiêu Sea Event trong 15 phút" } })
+end)
+addButton(pSeaEvents, "■  Dừng săn biển", function()
+if Agent.Running then stopAgent("Đã dừng săn Sea Event.") end
+end, Colors.Off)
+---------------- XỬ LÝ LỆNH ----------------
+local function onOff(v) return v and "bật" or "tắt" end
+local function recommendationFor(action)
+if type(action) ~= "table" then return "AI đã phân tích nhưng không có đề xuất hành động cụ thể." end
+local kind = tostring(action.type or "suggestion")
+local feature = tostring(action.feature or "")
+local details = {}
+if feature ~= "" then details[#details + 1] = "Chức năng: " .. feature end
+if action.state ~= nil then details[#details + 1] = "Trạng thái đề xuất: " .. (action.state and "BẬT" or "TẮT") end
+if action.value ~= nil then details[#details + 1] = "Giá trị đề xuất: " .. tostring(action.value) end
+if action.text then details[#details + 1] = tostring(action.text) end
+if action.steps then details[#details + 1] = "Kế hoạch gồm " .. tostring(#action.steps) .. " bước." end
+if action.list then details[#details + 1] = "Có " .. tostring(#action.list) .. " đề xuất thành phần." end
+table.insert(details, 1, "Loại đề xuất: " .. kind)
+return "GỢI Ý CỦA AI — không có thao tác nào được thực hiện.\n" .. table.concat(details, "\n")
+end
+local function dispatch(res)
+if res and res.action then
+setAnswer(tostring(res.reply or "") .. "\n" .. recommendationFor(res.action)
+.. "\nBạn tự chọn nút tương ứng nếu muốn thực hiện.")
+end
+end
+local function handleCommand(text)
+if not Brain then
+setAnswer("Não chưa nạp được: " .. tostring(BrainErr))
+return
+end
+setStatus("AI: đang quan sát...")
+local okEnv, env = pcall(observe)
+if not okEnv then
+setAnswer("Lỗi quan sát: " .. tostring(env))
+setStatus("AI: chờ lệnh")
+return
+end
+setStatus("AI: đang suy nghĩ...")
+local okRes, res = pcall(function() return Brain:Process(text, env) end)
+if not okRes then
+setAnswer("Não lỗi: " .. tostring(res))
+setStatus("AI: chờ lệnh")
+return
+end
+Agent.Goal = text
+setAnswer("🧠 " .. tostring(res.thought or "") .. "\n" .. res.reply)
+local okDis, err = pcall(dispatch, res)
+if not okDis then
+setAnswer(res.reply .. "\n[Không thực thi: " .. tostring(err) .. "]")
+end
+if not Agent.Running then setStatus("AI: chờ lệnh") end
+end
+local function startAgent(goal)
+goal = tostring(goal or ""):gsub("^%s+", ""):gsub("%s+$", "")
+if goal == "" then
+setAnswer("Nhập yêu cầu trước khi chạy AI.")
+return false
+end
+if Agent.CommandBusy or Agent.Running or Agent.PilotBusy then
+setAnswer("AI đang xử lý tác vụ khác.")
+return false
+end
+Agent.CommandBusy = true
+Agent.CommandStartedAt = os.clock()
+task.spawn(function()
+local ok, err = xpcall(function()
+handleCommand(goal)
+end, function(e)
+return debug and debug.traceback and debug.traceback(tostring(e), 2) or tostring(e)
+end)
+Agent.CommandBusy = false
+Agent.CommandStartedAt = 0
+if not ok and State.Running then
+setAnswer("AI gặp lỗi:\n" .. tostring(err))
+setStatus("AI: đã giải phóng khóa")
+end
+end)
+return true
+end
+---------------- Ô NHẬP + NÚT ----------------
+local GoalBox = panelBox(126, "Ra lệnh cho AI + Enter (gõ help)", -94, function(box)
+local goal = box.Text
+box.Text = ""
+startAgent(goal)
+end)
+local StopBtn = make("TextButton", {
+Text = "DỪNG",
+Position = UDim2.new(1, -80, 0, 126),
+Size = UDim2.fromOffset(70, 24),
+BackgroundColor3 = Color3.fromRGB(130, 40, 60),
+BackgroundTransparency = 0.3,
+TextColor3 = Colors.Text,
+Font = Enum.Font.GothamBold,
+TextSize = 11,
+BorderSizePixel = 0,
+}, AIPanel)
+round(StopBtn, 6)
+stroke(StopBtn, Colors.Accent, 1, 0.5)
+StopBtn.Activated:Connect(function()
+if Agent.Running then stopAgent("Đã dừng bởi người dùng.") end
+end)
+local ContBtn = make("TextButton", {
+Text = "TIẾP TỤC ▶",
+Position = UDim2.fromOffset(10, 156),
+Size = UDim2.fromOffset(100, 24),
+BackgroundColor3 = Colors.Blue,
+BackgroundTransparency = 0.35,
+TextColor3 = Colors.Text,
+Font = Enum.Font.GothamBold,
+TextSize = 11,
+BorderSizePixel = 0,
+}, AIPanel)
+round(ContBtn, 6)
+stroke(ContBtn, Colors.Accent, 1, 0.5)
+ContBtn.Activated:Connect(function()
+if Agent.Running then Agent.Continue = true end
+end)
+local PilotNote = make("TextLabel", {
+Text = "AI CHỈ TƯ VẤN · MỌI THAO TÁC DO BẠN QUYẾT ĐỊNH",
+Position = UDim2.fromOffset(118, 156),
+Size = UDim2.fromOffset(190, 24),
+BackgroundTransparency = 1,
+TextColor3 = Colors.Accent,
+Font = Enum.Font.GothamBold,
+TextSize = 9,
+BorderSizePixel = 0,
+}, AIPanel)
+---------------- DOCK + CHUYỂN BẢNG ----------------
+local PanelPos = MusicPanel.Position
+local LastPanel = "music"
+local DockButtons = {}
+local function paintDock()
+if MusicPanel.Visible then LastPanel = "music" elseif AIPanel.Visible then LastPanel = "ai" end
+for which, button in pairs(DockButtons) do
+local active = (which == "music" and MusicPanel.Visible) or (which == "ai" and AIPanel.Visible)
+button.TextColor3 = active and Colors.Accent or Colors.Muted
+button.BackgroundTransparency = active and 0.05 or 0.45
+end
+if Toggles.AIPanelShow then Toggles.AIPanelShow.Set(AIPanel.Visible, true) end
+if Toggles.MusicPanelShow then Toggles.MusicPanelShow.Set(MusicPanel.Visible, true) end
+end
+function setPanel(which)
+for _, p in ipairs({ MusicPanel, AIPanel }) do
+if p.Visible then PanelPos = p.Position end
+end
+MusicPanel.Position, AIPanel.Position = PanelPos, PanelPos
+MusicPanel.Visible = (which == "music")
+AIPanel.Visible = (which == "ai")
+paintDock()
+end
+function togglePanel(which)
+local visible = (which == "music" and MusicPanel.Visible) or (which == "ai" and AIPanel.Visible)
+setPanel(visible and nil or which)
+end
+local function dockButton(glyph, yOffset, which)
+local button = make("TextButton", {
+Size = UDim2.fromOffset(36, 36),
+Position = UDim2.new(0, 17, 0.5, yOffset),
+BackgroundColor3 = Colors.Background,
+BackgroundTransparency = 0.45,
+Text = glyph,
+TextColor3 = Colors.Muted,
+Font = Enum.Font.GothamBold,
+TextSize = 16,
+BorderSizePixel = 0,
+}, Gui)
+round(button, 18)
+table.insert(State.AvoidFrames, button)
+neonBorder(button, 1.5, yOffset * 0.05)
+button.Activated:Connect(function() togglePanel(which) end)
+DockButtons[which] = button
+end
+dockButton("♪", 30, "music")
+dockButton("✧", 72, "ai")
+AISwap.Activated:Connect(function() setPanel("music") end)
+AIClose.Activated:Connect(function() setPanel(nil) end)
+connect(MusicPanel:GetPropertyChangedSignal("Visible"), paintDock)
+connect(AIPanel:GetPropertyChangedSignal("Visible"), paintDock)
+connect(UserInputService.InputBegan, function(input, processed)
+if processed then return end
+if input.KeyCode == Enum.KeyCode.RightControl then
+if MusicPanel.Visible or AIPanel.Visible then
+setPanel(nil)
+else
+setPanel(LastPanel)
+end
+end
+end)
+paintDock()
+end)() -- Đóng IIFE của AI Agent + Dock
