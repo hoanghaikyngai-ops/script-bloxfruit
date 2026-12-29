@@ -636,7 +636,7 @@ sweep(flash,1,.4)
 -- Indeterminate activity indicator. No download percentage is inferred.
 local notice=Instance.new("CanvasGroup",gui)
 notice.Name="VoidLoading"
-notice.Size=UDim2.fromOffset(348,148)
+notice.Size=UDim2.fromOffset(420,148)
 notice.AnchorPoint=Vector2.new(.5,.5)
 notice.Position=UDim2.fromScale(.5,.5)
 notice.BackgroundColor3=dark
@@ -644,13 +644,15 @@ notice.BorderSizePixel=0
 notice.GroupTransparency=1
 notice.ZIndex=10
 round(notice,16)
+notice.ClipsDescendants=true
 edge(notice,silver,.62)
-local panel=frame(notice,0,0,348,148,white,16)
+local panel=frame(notice,0,0,420,148,white,16)
+panel.ClipsDescendants=true
 gradient(panel,rgb(36,36,38),rgb(12,12,13))
 local zoom=Instance.new("UIScale",notice)
 local function fitNotice()
     local size=gui.AbsoluteSize
-    zoom.Scale=math.clamp(math.min((size.X-20)/348,(size.Y-16)/148),.1,1)
+    zoom.Scale=math.clamp(math.min((size.X-20)/420,(size.Y-16)/148),.1,1)
 end
 fitNotice()
 local resize=connect(gui:GetPropertyChangedSignal("AbsoluteSize"),fitNotice)
@@ -667,15 +669,15 @@ local function caption(value,x,y,w,h,size,color)
     t.TextXAlignment=Enum.TextXAlignment.Left
     return t
 end
-local title=caption("HH Hub",76,17,186,25,19,white)
+local title=caption("HH Hub",76,17,250,25,19,white)
 title.Font=Enum.Font.GothamBold
-local heading=caption("",76,42,218,20,13,muted)
-local dismiss=button(panel,"×",290,13,44,44,dark)
+local heading=caption("",76,42,270,20,13,muted)
+local dismiss=button(panel,"×",362,13,44,44,dark)
 dismiss.BackgroundTransparency=.5
 dismiss.TextSize=22
 dismiss.TextColor3=silver
-local rail=frame(panel,18,81,312,4,rgb(57,57,59),2)
-local beam=frame(rail,0,0,312,4,white,2)
+local rail=frame(panel,18,81,384,4,rgb(57,57,59),2)
+local beam=frame(rail,0,0,384,4,white,2)
 local shine=Instance.new("UIGradient",beam)
 shine.Transparency=NumberSequence.new({
     NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.32,1),
@@ -684,8 +686,8 @@ shine.Transparency=NumberSequence.new({
 shine.Offset=Vector2.new(-.68,0)
 local loop=TweenService:Create(shine,TweenInfo.new(1.35,Enum.EasingStyle.Sine,Enum.EasingDirection.InOut,-1,true),{Offset=Vector2.new(.68,0)})
 loop:Play()
-local subtitle=caption("",18,100,260,28,12,silver)
-local timer=caption("0 s",278,100,52,28,12,muted)
+local subtitle=caption("",18,100,330,28,12,silver)
+local timer=caption("0 s",350,100,52,28,12,muted)
 timer.TextXAlignment=Enum.TextXAlignment.Right
 local closedNotice,failed,slow=false,false,false
 updateNotice=function()
@@ -1001,6 +1003,16 @@ do
     end
 
     if backgroundAsset then
+        local backgroundClip = make("Frame", {
+            Name = "SakuraBackgroundClip",
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            Position = UDim2.fromScale(0, 0),
+            BorderSizePixel = 0,
+            ClipsDescendants = true,
+            ZIndex = 0
+        }, panel)
+        corner(backgroundClip, 18)
         local musicBackground = make("ImageLabel", {
             Name = "SakuraBackground",
             BackgroundTransparency = 1,
@@ -1009,8 +1021,7 @@ do
             ScaleType = Enum.ScaleType.Crop,
             ImageTransparency = 0.10,
             ZIndex = 0
-        }, panel)
-        corner(musicBackground, 18)
+        }, backgroundClip)
     end
     make("Frame", {
         Name = "ReadabilityOverlay",
