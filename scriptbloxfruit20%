@@ -938,7 +938,8 @@ do
         Position = UDim2.new(1, -18, 1, -86),
         Size = UDim2.fromOffset(48, 48),
         BackgroundColor3 = C.panel,
-        BackgroundTransparency = 0.08,
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
         Text = backgroundAsset and "" or "♪",
         TextColor3 = C.white,
         TextSize = 25,
@@ -949,7 +950,7 @@ do
     }, musicGui)
     corner(dock, 0)
     dock:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
-    local dockStroke = stroke(dock, C.pink, 0.12, 1.5)
+    local dockStroke = stroke(dock, C.pink, 0, 2.8)
     if backgroundAsset then
         local dockImage = make("ImageLabel", {
             Name = "EmbeddedImageToggle",
@@ -957,20 +958,11 @@ do
             Size = UDim2.fromScale(1, 1),
             Image = backgroundAsset,
             ScaleType = Enum.ScaleType.Crop,
-            ImageTransparency = 0.08,
+            ImageTransparency = 0,
             ZIndex = 20
         }, dock)
         corner(dockImage, 0)
         dockImage:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
-        make("Frame", {
-            Name = "ToggleImageShade",
-            Size = UDim2.fromScale(1, 1),
-            BackgroundColor3 = C.dark,
-            BackgroundTransparency = 0.48,
-            BorderSizePixel = 0,
-            ZIndex = 21
-        }, dock)
-        dock:FindFirstChild("ToggleImageShade"):FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
         local dockGlyph = make("TextLabel", {
             BackgroundTransparency = 1,
             Size = UDim2.fromScale(1, 1),
@@ -1027,7 +1019,7 @@ do
         ClipsDescendants = true
     }, musicGui)
     corner(panel, 18)
-    stroke(panel, C.pink, 0.2, 1.4)
+    local panelStroke = stroke(panel, C.pink, 0, 2.6)
     local panelScale = make("UIScale", {Scale = 1}, panel)
     local function fitMusicPanel()
         local camera = workspace.CurrentCamera
@@ -1056,7 +1048,7 @@ do
         Name = "ReadabilityOverlay",
         Size = UDim2.fromScale(1, 1),
         BackgroundColor3 = C.dark,
-        BackgroundTransparency = 0.70,
+        BackgroundTransparency = 0.88,
         BorderSizePixel = 0,
         ZIndex = 1
     }, panel)
@@ -1593,16 +1585,13 @@ do
         if not alive then return end
         visualTime += dt
         -- Circular Music toggle spins continuously at a smooth, steady speed.
-        dock.Rotation = (dock.Rotation + dt * 42) % 360
-        -- Slow, low-saturation RGB accent; deliberately subtle.
-        local hue = (visualTime * 0.035) % 1
-        local rgbAccent = Color3.fromHSV(hue, 0.38, 1)
+        dock.Rotation = (dock.Rotation + dt * 90) % 360
+        -- Visible RGB LED cycle around the toggle, attack button, and panel.
+        local hue = (visualTime * 0.22) % 1
+        local rgbAccent = Color3.fromHSV(hue, 0.9, 1)
         dockStroke.Color = rgbAccent
-        attackStroke.Color = Color3.fromHSV((hue + 0.16) % 1, 0.34, 1)
-        if panel.Parent then
-            local panelStroke = panel:FindFirstChildOfClass("UIStroke")
-            if panelStroke then panelStroke.Color = rgbAccent end
-        end
+        attackStroke.Color = Color3.fromHSV((hue + 0.33) % 1, 0.9, 1)
+        panelStroke.Color = Color3.fromHSV((hue + 0.66) % 1, 0.9, 1)
         if panel.Visible then
             local loudness = musicSound.Playing and math.clamp(musicSound.PlaybackLoudness / 500, 0, 1) or 0
             for i, bar in ipairs(bars) do
