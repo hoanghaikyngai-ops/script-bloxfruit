@@ -1431,24 +1431,63 @@ do
         TextXAlignment = Enum.TextXAlignment.Right,
         ZIndex = 4
     }, addSection)
+    -- Volume only changes after the user begins dragging directly on the slider.
+    local draggingVolume = false
+    local volumeTouchInput = nil
+
     local function setVolumeFromX(x)
-        local ratio = math.clamp((x - volumeBack.AbsolutePosition.X) / math.max(1, volumeBack.AbsoluteSize.X), 0, 1)
+        if not alive or not panel.Visible then return end
+        if not volumeBack.Parent or not volumeBack.Visible then return end
+
+        local left = volumeBack.AbsolutePosition.X
+        local width = math.max(1, volumeBack.AbsoluteSize.X)
+        local ratio = math.clamp((x - left) / width, 0, 1)
+
         musicSound.Volume = ratio
         volumeFill.Size = UDim2.fromScale(ratio, 1)
         volumeValue.Text = tostring(math.floor(ratio * 100 + 0.5)) .. "%"
     end
+
     connect(volumeBack.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
+        if not alive or not panel.Visible then return end
+
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingVolume = true
+            setVolumeFromX(input.Position.X)
+        elseif input.UserInputType == Enum.UserInputType.Touch then
+            draggingVolume = true
+            volumeTouchInput = input
             setVolumeFromX(input.Position.X)
         end
     end)
+
     connect(UserInputService.InputChanged, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch then
+        if not alive or not panel.Visible or not draggingVolume then return end
+
+        if input.UserInputType == Enum.UserInputType.MouseMovement then
             if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
                 setVolumeFromX(input.Position.X)
             end
+        elseif input.UserInputType == Enum.UserInputType.Touch
+            and volumeTouchInput == input then
+            setVolumeFromX(input.Position.X)
+        end
+    end)
+
+    connect(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingVolume = false
+        elseif input == volumeTouchInput then
+            draggingVolume = false
+            volumeTouchInput = nil
+        end
+    end)
+
+    -- Hiding the panel cancels any active drag immediately.
+    connect(panel:GetPropertyChangedSignal("Visible"), function()
+        if not panel.Visible then
+            draggingVolume = false
+            volumeTouchInput = nil
         end
     end)
 
