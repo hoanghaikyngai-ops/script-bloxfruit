@@ -917,7 +917,7 @@ do
         {Name = "Quốc ca Việt Nam", Id = "1845922899"},
         {Name = "See Tình", Id = "121242950842428"},
         {Name = "2 Phút Hơn KAIZ Remix", Id = "124166975687737"},
-        {Name = "Trái đất yêu mặt trời", Id = "140553267266985", From = 29, To = 600},
+        {Name = "Trái đất yêu mặt trời", Id = "140553267266985", From = 29, To = 100},
         {Name = "Cùng Anh Remix", Id = "71716020610625"},
         {Name = "Khuê Mộc Lan", Id = "98361989582185"},
         {Name = "TRẢ CHO ANH GOJO VS SUKUNA", Id = "110396752508363", From = 163, To = 400},
@@ -974,39 +974,6 @@ do
         }, dock)
     end
 
-    -- Manual normal-attack button: activates the currently equipped Tool once per click.
-    local attackButton = make("TextButton", {
-        Name = "HHNormalAttackButton",
-        AnchorPoint = Vector2.new(1, 1),
-        Position = UDim2.new(1, -76, 1, -86),
-        Size = UDim2.fromOffset(48, 48),
-        BackgroundColor3 = C.panel,
-        BackgroundTransparency = 0.08,
-        Text = "⚔",
-        TextColor3 = C.white,
-        TextSize = 22,
-        Font = Enum.Font.GothamBold,
-        AutoButtonColor = false,
-        BorderSizePixel = 0,
-        ZIndex = 20
-    }, musicGui)
-    corner(attackButton, 15)
-    local attackStroke = stroke(attackButton, C.purple, 0.18, 1.4)
-    local attackCooldown = false
-    connect(attackButton.Activated, function()
-        if attackCooldown or not alive then return end
-        attackCooldown = true
-        local character = localPlayer.Character
-        local tool = character and character:FindFirstChildOfClass("Tool")
-        if tool then
-            pcall(function() tool:Activate() end)
-            setStatus("Đã kích hoạt đánh thường")
-        else
-            setStatus("Hãy trang bị vũ khí trước")
-        end
-        task.delay(0.18, function() attackCooldown = false end)
-    end)
-
     local panel = make("Frame", {
         Name = "MusicTab",
         AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1034,7 +1001,7 @@ do
     end
 
     if backgroundAsset then
-        make("ImageLabel", {
+        local musicBackground = make("ImageLabel", {
             Name = "SakuraBackground",
             BackgroundTransparency = 1,
             Size = UDim2.fromScale(1, 1),
@@ -1043,6 +1010,7 @@ do
             ImageTransparency = 0.10,
             ZIndex = 0
         }, panel)
+        corner(musicBackground, 18)
     end
     make("Frame", {
         Name = "ReadabilityOverlay",
@@ -1064,7 +1032,7 @@ do
         Name = "TopBar",
         Size = UDim2.new(1, 0, 0, 48),
         BackgroundColor3 = C.panel,
-        BackgroundTransparency = 0.42,
+        BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ZIndex = 3
     }, content)
@@ -1083,6 +1051,7 @@ do
         Position = UDim2.new(1, -42, 0, 8),
         Size = UDim2.fromOffset(32, 32),
         BackgroundColor3 = C.panel2,
+        BackgroundTransparency = 1,
         Text = "×",
         TextColor3 = C.white,
         TextSize = 22,
@@ -1590,7 +1559,6 @@ do
         local hue = (visualTime * 0.22) % 1
         local rgbAccent = Color3.fromHSV(hue, 0.9, 1)
         dockStroke.Color = rgbAccent
-        attackStroke.Color = Color3.fromHSV((hue + 0.33) % 1, 0.9, 1)
         panelStroke.Color = Color3.fromHSV((hue + 0.66) % 1, 0.9, 1)
         if panel.Visible then
             local loudness = musicSound.Playing and math.clamp(musicSound.PlaybackLoudness / 500, 0, 1) or 0
