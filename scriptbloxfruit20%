@@ -694,11 +694,11 @@ updateNotice=function()
         heading.Text=vietnamese and "Không tải được menu" or "Menu failed to load"
         subtitle.Text=vietnamese and "Kiểm tra kết nối hoặc xem console." or "Check your connection or console."
     elseif slow then
-        heading.Text=vietnamese and "Vẫn đang chờ menu" or "Still waiting for the menu"
-        subtitle.Text=vietnamese and "Nhấn × để ẩn cửa sổ này." or "Press × to hide this window."
+        heading.Text=vietnamese and "Vẫn đang kết nối…" or "Still connecting…"
+        subtitle.Text=vietnamese and "Quá trình có thể mất hơn 100 giây. Nhấn × để ẩn." or "This may take over 100 seconds. Press × to hide."
     else
         heading.Text=vietnamese and "Đang khởi động…" or "Starting up…"
-        subtitle.Text=vietnamese and "HH Hub đang kết nối đến Void Hub" or "HH Hub is connecting to Void Hub"
+        subtitle.Text=vietnamese and "HH Hub đang kết nối đến Void Hub · có thể mất hơn 100 giây" or "HH Hub is connecting to Void Hub · this may take over 100 seconds"
     end
 end
 updateNotice()
@@ -939,7 +939,7 @@ do
         Size = UDim2.fromOffset(48, 48),
         BackgroundColor3 = C.panel,
         BackgroundTransparency = 0.08,
-        Text = "♪",
+        Text = backgroundAsset and "" or "♪",
         TextColor3 = C.white,
         TextSize = 25,
         Font = Enum.Font.GothamBold,
@@ -947,8 +947,73 @@ do
         BorderSizePixel = 0,
         ZIndex = 20
     }, musicGui)
-    corner(dock, 15)
-    stroke(dock, C.pink, 0.12, 1.5)
+    corner(dock, 0)
+    dock:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
+    local dockStroke = stroke(dock, C.pink, 0.12, 1.5)
+    if backgroundAsset then
+        local dockImage = make("ImageLabel", {
+            Name = "EmbeddedImageToggle",
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            Image = backgroundAsset,
+            ScaleType = Enum.ScaleType.Crop,
+            ImageTransparency = 0.08,
+            ZIndex = 20
+        }, dock)
+        corner(dockImage, 0)
+        dockImage:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
+        make("Frame", {
+            Name = "ToggleImageShade",
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = C.dark,
+            BackgroundTransparency = 0.48,
+            BorderSizePixel = 0,
+            ZIndex = 21
+        }, dock)
+        dock:FindFirstChild("ToggleImageShade"):FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
+        local dockGlyph = make("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            Text = "♪",
+            TextColor3 = C.white,
+            TextSize = 24,
+            Font = Enum.Font.GothamBold,
+            ZIndex = 22
+        }, dock)
+    end
+
+    -- Manual normal-attack button: activates the currently equipped Tool once per click.
+    local attackButton = make("TextButton", {
+        Name = "HHNormalAttackButton",
+        AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.new(1, -76, 1, -86),
+        Size = UDim2.fromOffset(48, 48),
+        BackgroundColor3 = C.panel,
+        BackgroundTransparency = 0.08,
+        Text = "⚔",
+        TextColor3 = C.white,
+        TextSize = 22,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        BorderSizePixel = 0,
+        ZIndex = 20
+    }, musicGui)
+    corner(attackButton, 15)
+    local attackStroke = stroke(attackButton, C.purple, 0.18, 1.4)
+    local attackCooldown = false
+    connect(attackButton.Activated, function()
+        if attackCooldown or not alive then return end
+        attackCooldown = true
+        local character = localPlayer.Character
+        local tool = character and character:FindFirstChildOfClass("Tool")
+        if tool then
+            pcall(function() tool:Activate() end)
+            setStatus("Đã kích hoạt đánh thường")
+        else
+            setStatus("Hãy trang bị vũ khí trước")
+        end
+        task.delay(0.18, function() attackCooldown = false end)
+    end)
 
     local panel = make("Frame", {
         Name = "MusicTab",
@@ -956,7 +1021,7 @@ do
         Position = UDim2.fromScale(0.5, 0.52),
         Size = UDim2.fromOffset(440, 540),
         BackgroundColor3 = C.dark,
-        BackgroundTransparency = 0.08,
+        BackgroundTransparency = 1,
         BorderSizePixel = 0,
         Visible = false,
         ClipsDescendants = true
@@ -983,7 +1048,7 @@ do
             Size = UDim2.fromScale(1, 1),
             Image = backgroundAsset,
             ScaleType = Enum.ScaleType.Crop,
-            ImageTransparency = 0.30,
+            ImageTransparency = 0.10,
             ZIndex = 0
         }, panel)
     end
@@ -991,7 +1056,7 @@ do
         Name = "ReadabilityOverlay",
         Size = UDim2.fromScale(1, 1),
         BackgroundColor3 = C.dark,
-        BackgroundTransparency = 0.25,
+        BackgroundTransparency = 0.70,
         BorderSizePixel = 0,
         ZIndex = 1
     }, panel)
@@ -1007,7 +1072,7 @@ do
         Name = "TopBar",
         Size = UDim2.new(1, 0, 0, 48),
         BackgroundColor3 = C.panel,
-        BackgroundTransparency = 0.15,
+        BackgroundTransparency = 0.42,
         BorderSizePixel = 0,
         ZIndex = 3
     }, content)
@@ -1526,8 +1591,19 @@ do
     local visualTime = 0
     connect(RunService.RenderStepped, function(dt)
         if not alive then return end
+        visualTime += dt
+        -- Circular Music toggle spins continuously at a smooth, steady speed.
+        dock.Rotation = (dock.Rotation + dt * 42) % 360
+        -- Slow, low-saturation RGB accent; deliberately subtle.
+        local hue = (visualTime * 0.035) % 1
+        local rgbAccent = Color3.fromHSV(hue, 0.38, 1)
+        dockStroke.Color = rgbAccent
+        attackStroke.Color = Color3.fromHSV((hue + 0.16) % 1, 0.34, 1)
+        if panel.Parent then
+            local panelStroke = panel:FindFirstChildOfClass("UIStroke")
+            if panelStroke then panelStroke.Color = rgbAccent end
+        end
         if panel.Visible then
-            visualTime += dt
             local loudness = musicSound.Playing and math.clamp(musicSound.PlaybackLoudness / 500, 0, 1) or 0
             for i, bar in ipairs(bars) do
                 local wave = 0.15 + loudness * (0.3 + 0.55 * (0.5 + 0.5 * math.sin(visualTime * 6 + i * 0.58)))
