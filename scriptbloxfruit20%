@@ -923,7 +923,10 @@ do
         {Name = "Cùng Anh Remix", Id = "71716020610625"},
         {Name = "Khuê Mộc Lan", Id = "98361989582185"},
         {Name = "TRẢ CHO ANH GOJO VS SUKUNA", Id = "110396752508363", From = 163, To = 400},
-        {Name = "Song For My Death Remix", Id = "117639126664102", From = 24, To = 278}
+        {Name = "Song For My Death Remix", Id = "117639126664102", From = 24, To = 278},
+        {Name = "RENAI", Id = "136345101609581"},
+        {Name = "VACATION", Id = "96414211708215", From = 19, To = 381},
+        {Name = "Falling Tears", Id = "110398343528156", From = 10, To = 187}
     }
 
     local currentIndex = 0
