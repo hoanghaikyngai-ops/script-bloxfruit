@@ -956,6 +956,24 @@ do
     corner(dock, 0)
     dock:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
     local dockStroke = stroke(dock, C.pink, 0, 2.8)
+    -- Tiny glitter accents around the circular open/close toggle.
+    local dockSparkles = {}
+    for i = 1, 4 do
+        local sparkle = make("TextLabel", {
+            Name = "DockSparkle" .. i,
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = ({UDim2.fromScale(0.18, 0.22), UDim2.fromScale(0.82, 0.28), UDim2.fromScale(0.76, 0.82), UDim2.fromScale(0.22, 0.76)})[i],
+            Size = UDim2.fromOffset(13, 13),
+            Text = "✦",
+            TextColor3 = Color3.fromRGB(255, 220, 239),
+            TextTransparency = 0.15,
+            TextSize = 10,
+            Font = Enum.Font.GothamBold,
+            ZIndex = 24
+        }, dock)
+        table.insert(dockSparkles, sparkle)
+    end
     if backgroundAsset then
         local dockImage = make("ImageLabel", {
             Name = "EmbeddedImageToggle",
@@ -1020,11 +1038,14 @@ do
             Name = "SakuraBackground",
             BackgroundTransparency = 1,
             Size = UDim2.fromScale(1, 1),
+            Position = UDim2.fromScale(0, 0),
             Image = backgroundAsset,
             ScaleType = Enum.ScaleType.Crop,
             ImageTransparency = 0.10,
             ZIndex = 0
         }, backgroundClip)
+        -- Match the image radius to the panel so its corners do not show past the frame.
+        corner(musicBackground, 18)
     end
     make("Frame", {
         Name = "ReadabilityOverlay",
@@ -1608,11 +1629,19 @@ do
         visualTime += dt
         -- Circular Music toggle spins continuously at a smooth, steady speed.
         dock.Rotation = (dock.Rotation + dt * 90) % 360
-        -- Visible RGB LED cycle around the toggle, attack button, and panel.
-        local hue = (visualTime * 0.22) % 1
-        local rgbAccent = Color3.fromHSV(hue, 0.9, 1)
-        dockStroke.Color = rgbAccent
-        panelStroke.Color = Color3.fromHSV((hue + 0.66) % 1, 0.9, 1)
+        -- Pink LED: deep rose gradually fades to soft, pale pink (no rainbow hue shift).
+        local pinkDeep = Color3.fromRGB(224, 35, 119)
+        local pinkSoft = Color3.fromRGB(255, 205, 229)
+        local pinkPulse = (math.sin(visualTime * 1.65) + 1) * 0.5
+        dockStroke.Color = pinkDeep:Lerp(pinkSoft, pinkPulse)
+        panelStroke.Color = pinkDeep:Lerp(pinkSoft, (pinkPulse + 0.22) % 1)
+        -- Twinkling highlights make the toggle look glossy without covering its image.
+        for i, sparkle in ipairs(dockSparkles) do
+            local phase = visualTime * 3.2 + i * 1.55
+            sparkle.TextTransparency = 0.18 + (math.sin(phase) + 1) * 0.38
+            sparkle.TextSize = 9 + math.floor((math.sin(phase * 1.3) + 1) * 2)
+            sparkle.Rotation = math.sin(phase) * 18
+        end
         if panel.Visible then
             local loudness = musicSound.Playing and math.clamp(musicSound.PlaybackLoudness / 500, 0, 1) or 0
             for i, bar in ipairs(bars) do
