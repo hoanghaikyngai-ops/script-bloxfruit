@@ -1698,22 +1698,22 @@ do
             currentIndex, currentTrack = index, track
             musicSound:Stop()
             musicSound.SoundId = "rbxassetid://" .. id
-            nowPlaying.Text = track.Name
+            nowPlaying.Text = "♪  " .. track.Name
             progressFill.Size = UDim2.fromScale(0, 1)
             refreshPlaylist()
             startAt(track.From or 0)
             return true
         end
 
-        -- Thay toàn bộ hàng nút cũ bằng nút chữ
+        -- Làm lại hàng nút phát, giữ nguyên ký hiệu gốc
         for _, child in ipairs(controls:GetChildren()) do
             if child:IsA("TextButton") then child:Destroy() end
         end
-        controlButton("TRƯỚC", 0, 0.16, function()
+        controlButton("|◄◄", 0, 0.16, function()
             if #playlist == 0 then return end
             playTrack(currentIndex > 1 and currentIndex - 1 or #playlist)
-        end)
-        local toggle = controlButton("PHÁT", 0.16, 0.25, function()
+        end, Color3.new(0, 0, 0))
+        controlButton("▶ / ⏸", 0.16, 0.25, function()
             if currentTrack and musicSound.Playing then
                 playToken = playToken + 1
                 if musicSound.IsLoaded then resumeAt = musicSound.TimePosition end
@@ -1726,19 +1726,20 @@ do
                 playTrack(playlist[currentIndex] and currentIndex or 1)
             end
         end, C.pink2)
-        controlButton("DỪNG", 0.41, 0.16, function()
+        controlButton("■", 0.41, 0.16, function()
             playToken = playToken + 1
             paused = false
             musicSound:Stop()
             musicSound.TimePosition = 0
             progressFill.Size = UDim2.fromScale(0, 1)
-            setStatus("Đã dừng")
+            nowPlaying.Text = "♪  Đã dừng"
+            setStatus("Đã dừng phát")
         end)
-        controlButton("SAU", 0.57, 0.16, function()
+        controlButton("►►|", 0.57, 0.16, function()
             if #playlist == 0 then return end
             playTrack(currentIndex < #playlist and currentIndex + 1 or 1)
-        end)
-        local modeText = {["repeat"] = "LẶP TẤT CẢ", shuffle = "NGẪU NHIÊN", off = "KHÔNG LẶP"}
+        end, Color3.new(0, 0, 0))
+        local modeText = {["repeat"] = "↻ ALL", shuffle = "🔀 RANDOM", off = "↻ OFF"}
         local nextMode = {["repeat"] = "shuffle", shuffle = "off", off = "repeat"}
         modeButton = controlButton(modeText[playMode], 0.73, 0.27, function()
             playMode = nextMode[playMode]
@@ -1790,10 +1791,8 @@ do
             musicSound.TimePosition = resumeAt
         end)
 
-        -- Cập nhật chữ nút phát và xử lý hết đoạn đã cắt
+        -- Xử lý khi hết đoạn đã cắt
         connect(RunService.Heartbeat, function()
-            toggle.Text = musicSound.Playing and "TẠM DỪNG"
-                or (paused and currentTrack) and "PHÁT TIẾP" or "PHÁT"
             local track = currentTrack
             if not (track and track.To and musicSound.Playing
                 and musicSound.TimePosition >= track.To) then return end
@@ -1811,30 +1810,15 @@ do
             playTrack(nextIndex)
         end)
 
-        -- Xóa các ký tự đặc biệt hay bị lỗi font
-        local symbols = {"♪", "✿", "⌕", "⏮", "⏭", "▶", "⏸", "■", "↻", "🔀"}
-        local function clean(object)
-            local property = object:IsA("TextBox") and "PlaceholderText"
-                or (object:IsA("TextLabel") or object:IsA("TextButton")) and "Text"
-            if not property then return end
-            local function fix()
-                local value = object[property]
-                for _, symbol in ipairs(symbols) do
-                    value = value:gsub(symbol, "")
-                end
-                value = value:gsub("  +", " "):gsub("^%s+", "")
-                if value ~= object[property] then object[property] = value end
-            end
-            object:GetPropertyChangedSignal(property):Connect(fix)
-            fix()
-        end
-        for _, object in ipairs(musicGui:GetDescendants()) do clean(object) end
-        connect(musicGui.DescendantAdded, clean)
-
-        -- Nút mở tab nhạc: dùng chữ thay cho nốt nhạc
-        local dockText = dock:FindFirstChildOfClass("TextLabel") or dock
-        dockText.Text = "HH"
-        dockText.TextSize = 16
+        -- Lớp nền đen dưới đồng hồ thời gian
+        timeLabel.Position = UDim2.new(1, -116, 0, 117)
+        timeLabel.Size = UDim2.fromOffset(100, 19)
+        timeLabel.BackgroundColor3 = Color3.new(0, 0, 0)
+        timeLabel.BackgroundTransparency = 0.2
+        timeLabel.TextColor3 = C.white
+        timeLabel.TextSize = 11
+        timeLabel.TextXAlignment = Enum.TextXAlignment.Center
+        corner(timeLabel, 6)
 
         -- Lưu / tải playlist, âm lượng, chế độ, tốc độ
         pcall(function()
