@@ -1880,47 +1880,55 @@ do
         corner(timeLabel, 6)
 
         -- Lưu / tải playlist, âm lượng, chế độ, tốc độ
-        pcall(function()
-            if not (isfile and readfile and isfile(SAVE)) then return end
-            local data = Http:JSONDecode(readfile(SAVE))
-            local loaded = {}
-            for _, t in ipairs(data.playlist) do
-                if type(t.Name) == "string" and tostring(t.Id):match("^%d+$") then
-                    table.insert(loaded, {Name = t.Name, Id = tostring(t.Id),
-                        From = tonumber(t.From), To = tonumber(t.To or t.End)})
-                end
-            end
-            table.clear(playlist)
-            for i, t in ipairs(loaded) do playlist[i] = t end
-            if modeText[data.mode] then
-                playMode = data.mode
-                modeButton.Text = modeText[playMode]
-            end
-            local volume = math.clamp(tonumber(data.volume) or 0.65, 0, 1)
-            musicSound.Volume = volume
-            volumeFill.Size = UDim2.fromScale(volume, 1)
-            volumeValue.Text = math.floor(volume * 100 + 0.5) .. "%"
-            speedIndex = table.find(speeds, data.speed) or 1
-        end)
-        applySpeed()
-        refreshPlaylist()
+-- Lưu / tải âm lượng, chế độ phát và tốc độ.
+-- Không lưu các bài hát được thêm thủ công.
+pcall(function()
+    if not (isfile and readfile and isfile(SAVE)) then return end
 
-        task.spawn(function()
-            local last
-            while alive do
-                pcall(function()
-                    if not writefile then return end
-                    local encoded = Http:JSONEncode({playlist = playlist, mode = playMode,
-                        volume = musicSound.Volume, speed = speeds[speedIndex]})
-                    if encoded ~= last then
-                        writefile(SAVE, encoded)
-                        last = encoded
-                    end
-                end)
-                task.wait(2)
+    local data = Http:JSONDecode(readfile(SAVE))
+
+    -- Khôi phục chế độ phát
+    if modeText[data.mode] then
+        playMode = data.mode
+        modeButton.Text = modeText[playMode]
+    end
+
+    -- Khôi phục âm lượng
+    local volume = math.clamp(tonumber(data.volume) or 0.65, 0, 1)
+    musicSound.Volume = volume
+    volumeFill.Size = UDim2.fromScale(volume, 1)
+    volumeValue.Text = math.floor(volume * 100 + 0.5) .. "%"
+
+    -- Khôi phục tốc độ
+    speedIndex = table.find(speeds, data.speed) or 1
+end)
+
+applySpeed()
+refreshPlaylist()
+
+-- Tự động lưu các cài đặt, không lưu playlist.
+task.spawn(function()
+    local last
+
+    while alive do
+        pcall(function()
+            if not writefile then return end
+
+            local encoded = Http:JSONEncode({
+                mode = playMode,
+                volume = musicSound.Volume,
+                speed = speeds[speedIndex]
+            })
+
+            if encoded ~= last then
+                writefile(SAVE, encoded)
+                last = encoded
             end
         end)
-    end)()
+
+        task.wait(2)
+    end
+end)
     -- ===== HẾT PHẦN NÂNG CẤP v2 =====
 
     -- The existing HH Hub cleanup hook also unloads this Music overlay.
