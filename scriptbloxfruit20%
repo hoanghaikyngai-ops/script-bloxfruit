@@ -1713,24 +1713,28 @@ do
             if #playlist == 0 then return end
             playTrack(currentIndex > 1 and currentIndex - 1 or #playlist)
         end, Color3.new(0, 0, 0))
-        controlButton("▶ / ⏸", 0.16, 0.25, function()
+        local toggle = controlButton("►", 0.16, 0.25, function()
             if currentTrack and musicSound.Playing then
                 playToken = playToken + 1
                 if musicSound.IsLoaded then resumeAt = musicSound.TimePosition end
                 musicSound:Pause()
                 paused = true
+                toggle.Text = "►"
                 setStatus("Đã tạm dừng")
             elseif currentTrack and paused then
+                toggle.Text = "Ⅱ"
                 startAt(resumeAt)
             else
+                toggle.Text = "Ⅱ"
                 playTrack(playlist[currentIndex] and currentIndex or 1)
             end
-        end, C.pink2)
-        controlButton("■", 0.41, 0.16, function()
+        end, Color3.new(0, 0, 0))
+        controlButton("⏹", 0.41, 0.16, function()
             playToken = playToken + 1
             paused = false
             musicSound:Stop()
             musicSound.TimePosition = 0
+            toggle.Text = "►"
             progressFill.Size = UDim2.fromScale(0, 1)
             nowPlaying.Text = "♪  Đã dừng"
             setStatus("Đã dừng phát")
@@ -1791,8 +1795,9 @@ do
             musicSound.TimePosition = resumeAt
         end)
 
-        -- Xử lý khi hết đoạn đã cắt
+        -- Đổi ký hiệu nút phát và xử lý khi hết đoạn đã cắt
         connect(RunService.Heartbeat, function()
+            toggle.Text = musicSound.Playing and "II" or "►"
             local track = currentTrack
             if not (track and track.To and musicSound.Playing
                 and musicSound.TimePosition >= track.To) then return end
