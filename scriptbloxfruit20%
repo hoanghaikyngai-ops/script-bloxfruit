@@ -913,7 +913,29 @@ do
     musicSound.Name = "HHHubMusicTrack"
     musicSound.Volume = 0.65
     musicSound.Looped = false
-    musicSound.Parent = SoundService
+
+    -- Phát âm thanh tại nhân vật để âm lượng thay đổi theo khoảng cách.
+    -- Lưu ý: do đây là LocalScript/executor client, Roblox có thể không
+    -- đồng bộ âm thanh này sang các client khác.
+    local function attachMusicToCharacter(character)
+        if not alive or not character then return end
+        task.spawn(function()
+            local root = character:WaitForChild("HumanoidRootPart", 8)
+            if not alive or not root or localPlayer.Character ~= character then return end
+            musicSound.RollOffMode = Enum.RollOffMode.Linear
+            musicSound.RollOffMinDistance = 10
+            musicSound.RollOffMaxDistance = 60
+            musicSound.EmitterSize = 5
+            musicSound.Parent = root
+        end)
+    end
+
+    if localPlayer.Character then
+        attachMusicToCharacter(localPlayer.Character)
+    else
+        musicSound.Parent = SoundService
+    end
+    connect(localPlayer.CharacterAdded, attachMusicToCharacter)
 
     local playlist = {
         {Name = "Quốc ca Việt Nam", Id = "1845922899"},
