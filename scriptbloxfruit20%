@@ -1929,6 +1929,7 @@ task.spawn(function()
         task.wait(2)
     end
 end)
+    end)()
     -- ===== HẾT PHẦN NÂNG CẤP v2 =====
 
     -- The existing HH Hub cleanup hook also unloads this Music overlay.
